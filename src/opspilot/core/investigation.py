@@ -14,6 +14,7 @@ from opspilot.core.diagnosis import (
     InvestigationBudget,
     InvestigationDecision,
     InvestigationStopReason,
+    NextCheck,
     ToolCall,
     ToolName,
     UnavailableEvidence,
@@ -21,6 +22,7 @@ from opspilot.core.diagnosis import (
     suggest_next_checks,
     tool_call_from_evidence,
 )
+from opspilot.core.trace_evidence import IncidentTraceDetails
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,11 @@ class InvestigationCheckpoint(TypedDict):
     evidence: list[Evidence]
     tool_calls: list[ToolCall]
     elapsed_ms: float
+
+
+class IncidentCheckpoint(InvestigationCheckpoint, total=False):
+    incident_traces: IncidentTraceDetails
+    incident_trace_checks: list[NextCheck]
 
 
 class InvestigationJournal(Protocol):

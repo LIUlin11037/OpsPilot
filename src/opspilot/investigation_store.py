@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from uuid import UUID, uuid4
 
-from opspilot.core.diagnosis import DiagnosisPlan, DiagnosisReport, InvestigationDecision, ToolName
-from opspilot.core.investigation import InvestigationCheckpoint
+from opspilot.core.diagnosis import DiagnosisPlan, DiagnosisReport, Evidence, InvestigationDecision, ToolName
+from opspilot.core.investigation import IncidentCheckpoint, InvestigationCheckpoint
 from opspilot.task_store import StoredReport, initialize_reports, insert_report, open_read_only
 
 _MAX_ATTEMPTS = 2
@@ -29,6 +29,20 @@ class InvestigationRequest(TypedDict):
     message_id: str | None
 
 
+class IncidentRequest(TypedDict):
+    kind: Literal["incident_window"]
+    service_url: str
+    health_timeout_seconds: float
+    log_path: str
+    incident_start: str
+    incident_end: str
+    prometheus: dict[str, object]
+    jaeger: dict[str, object] | None
+
+
+TaskRequest = InvestigationRequest | IncidentRequest
+
+
 class _AttemptFields(TypedDict):
     step_index: int
     attempt: int
@@ -41,6 +55,8 @@ class _AttemptFields(TypedDict):
 class InvestigationAttempt(_AttemptFields, total=False):
     finished_at: str
     reason: str
+    reserved_ms: float
+    duration_ms: float
 
 
 class InvestigationTask(TypedDict):
@@ -48,9 +64,9 @@ class InvestigationTask(TypedDict):
     created_at: str
     status: Literal["unfinished", "completed"]
     previous_task_id: str | None
-    request: InvestigationRequest
+    request: TaskRequest
     plan: DiagnosisPlan
-    checkpoint: InvestigationCheckpoint
+    checkpoint: IncidentCheckpoint
     attempts: list[InvestigationAttempt]
 
 
@@ -63,7 +79,7 @@ def _utc_now() -> str:
 
 
 def create_task(
-    database: Path, request: InvestigationRequest, plan: DiagnosisPlan, *, previous_task_id: str | None = None,
+    database: Path, request: TaskRequest, plan: DiagnosisPlan, *, previous_task_id: str | None = None,
 ) -> InvestigationTask:
     task: InvestigationTask = {
         "task_id": str(uuid4()), "created_at": _utc_now(), "status": "unfinished",
@@ -136,7 +152,7 @@ class TaskJournal:
             self._save()
 
     @property
-    def checkpoint(self) -> InvestigationCheckpoint:
+    def checkpoint(self) -> IncidentCheckpoint:
         return self.task["checkpoint"]
 
     def _started_attempt(self) -> InvestigationAttempt | None:
@@ -148,32 +164,71 @@ class TaskJournal:
             _update_task(connection, self.task)
 
     def begin_read(self, decision: InvestigationDecision, source: str, elapsed_ms: float) -> bool:
-        step = len(self.checkpoint["evidence"])
+        return self._begin_attempt(
+            len(self.checkpoint["evidence"]), decision["tool"], source, elapsed_ms=elapsed_ms,
+        )
+
+    def begin_incident_read(self, step: int, tool: ToolName, source: str, reserved_ms: float) -> bool:
+        return self._begin_attempt(step, tool, source, reserved_ms=reserved_ms)
+
+    def _begin_attempt(
+        self, step: int, tool: ToolName, source: str, *, elapsed_ms: float | None = None,
+        reserved_ms: float | None = None,
+    ) -> bool:
         attempt = 1 + sum(item["step_index"] == step for item in self.task["attempts"])
         if attempt > _MAX_ATTEMPTS:
             return False
-        self.checkpoint["elapsed_ms"] = elapsed_ms
-        self.task["attempts"].append({
-            "step_index": step, "attempt": attempt, "tool": decision["tool"], "source": source,
+        if elapsed_ms is not None:
+            self.checkpoint["elapsed_ms"] = elapsed_ms
+        entry: InvestigationAttempt = {
+            "step_index": step, "attempt": attempt, "tool": tool, "source": source,
             "started_at": _utc_now(), "outcome": "started",
-        })
+        }
+        if reserved_ms is not None:
+            entry["reserved_ms"] = reserved_ms
+        self.task["attempts"].append(entry)
         self._save()
         return True
 
+    def spent_ms(self, tool: ToolName) -> float:
+        return sum(
+            entry.get("duration_ms", entry.get("reserved_ms", 0.0))
+            for entry in self.task["attempts"] if entry["tool"] == tool
+        )
+
+    def attempt_count(self, tool: ToolName) -> int:
+        return sum(entry["tool"] == tool for entry in self.task["attempts"])
+
     def finish_read(self, checkpoint: InvestigationCheckpoint) -> None:
+        self._finish_attempt(checkpoint, checkpoint["evidence"][-1])
+
+    def finish_incident_read(
+        self, checkpoint: IncidentCheckpoint, evidence: Evidence | None, duration_ms: float,
+    ) -> None:
+        self._finish_attempt(checkpoint, evidence, duration_ms)
+
+    def _finish_attempt(
+        self, checkpoint: IncidentCheckpoint, evidence: Evidence | None, duration_ms: float | None = None,
+    ) -> None:
         last = self._started_attempt()
         if last is not None:
-            evidence = checkpoint["evidence"][-1]
+            if evidence is None:
+                raise ValueError("A started read must finish with evidence.")
             last.update(outcome=evidence["outcome"], finished_at=_utc_now())
             if "reason" in evidence:
                 last["reason"] = evidence["reason"]
+            if duration_ms is not None:
+                last["duration_ms"] = duration_ms
         self.task["checkpoint"] = checkpoint
         self._save()
 
     def complete(self, report: DiagnosisReport) -> StoredReport:
-        self.task["status"] = "completed"
-        self.checkpoint["elapsed_ms"] = report["investigation"]["elapsed_ms"]
+        checkpoint: IncidentCheckpoint = {**self.checkpoint}
+        if "investigation" in report:
+            checkpoint["elapsed_ms"] = report["investigation"]["elapsed_ms"]
+        completed: InvestigationTask = {**self.task, "status": "completed", "checkpoint": checkpoint}
         with closing(sqlite3.connect(self.database)) as connection, connection:
             stored = insert_report(connection, self.task["task_id"], report)
-            _update_task(connection, self.task)
+            _update_task(connection, completed)
+        self.task.update(completed)
         return stored
