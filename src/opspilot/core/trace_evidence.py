@@ -90,7 +90,7 @@ class _FollowedRequestFields(TypedDict):
 class FollowedRequest(_FollowedRequestFields, total=False):
     lookup_evidence_index: int
     trace: RequestTraceSummary
-    skipped_reason: Literal["budget_exhausted"]
+    skipped_reason: Literal["budget_exhausted", "lookup_limit_exhausted", "interruption_retry_exhausted"]
 
 
 class IncidentTraceDetails(TypedDict):

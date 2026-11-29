@@ -7,7 +7,8 @@ import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
 from functools import partial
 from math import isfinite
 from pathlib import Path
@@ -37,6 +38,7 @@ from opspilot.core.diagnosis import (
     HealthEvidence,
     HealthTool,
     InvestigationBudget,
+    MetricEvidence,
     PlannedCheck,
     ProcessingRead,
     RequestedCheck,
@@ -46,8 +48,8 @@ from opspilot.core.diagnosis import (
     run_queue_diagnosis,
 )
 from opspilot.core.health_diagnosis import MetricCheck, run_health_diagnosis
-from opspilot.core.incident_report import summarize_incident
-from opspilot.core.incident_traces import TRACE_FOLLOWUP_BUDGET_SECONDS, attach_incident_traces
+from opspilot.core.incident_diagnosis import WindowRead, run_incident_diagnosis
+from opspilot.core.incident_traces import TRACE_FOLLOWUP_BUDGET_SECONDS, IncidentTraceTool
 from opspilot.core.incident_window import IncidentWindow, parse_incident_window
 from opspilot.core.investigation import InvestigationTool, run_investigation, unavailable_read
 from opspilot.core.model_routing import REQUEST_FIELDS, AdvisableWorkflow
@@ -60,10 +62,10 @@ from opspilot.handoff import export_reports, import_reports
 from opspilot.health_config import DEFAULT_HEALTH_TIMEOUT_SECONDS, HealthConfig, load_health_config
 from opspilot.incident_comparison import compare_incident_reports
 from opspilot.investigation_store import (
-    InvestigationBusyError, InvestigationRequest, TaskJournal, create_task, load_task, lock_task,
+    IncidentRequest, InvestigationBusyError, InvestigationRequest, TaskJournal, TaskRequest, create_task, load_task, lock_task,
 )
-from opspilot.jaeger_config import MAX_RESPONSE_BYTES, MAX_SPANS, JaegerConfig
-from opspilot.prometheus_config import PrometheusConfig
+from opspilot.jaeger_config import MAX_RESPONSE_BYTES, MAX_SPANS, JaegerConfig, parse_jaeger_config
+from opspilot.prometheus_config import MetricQuery, PrometheusConfig, parse_prometheus_config
 from opspilot.report_comparison import (
     compare_health_reports, compare_queue_reports, compare_trace_reports, compare_voting_reports,
 )
@@ -332,28 +334,53 @@ def _run_configured_health(
     )
 
 
+def _historical_metric(connector: PrometheusConnector, query: MetricQuery, window: IncidentWindow) -> WindowRead:
+    def observe(timeout: float) -> MetricEvidence:
+        read = connector.inspect(query, datetime.now(timezone.utc).isoformat(), timeout, window=window)
+        result: MetricEvidence = {**read, "tool": "inspect_service_metrics", "trigger": "incident_window"}
+        if "peak_value" in read:
+            result["threshold_exceeded"] = read["peak_value"] > read["threshold"]
+        return result
+
+    def unavailable(reason: str) -> MetricEvidence:
+        result = observe(0)
+        if reason != "time_budget_exhausted":
+            result.update(outcome="missing", reason=reason)
+        return result
+
+    return WindowRead("inspect_service_metrics", connector.config.endpoint, observe, unavailable, connector.config.timeout_seconds)
+
+
 def _run_incident_window(
-    question: str, service: HealthTool, log_path: Path, metrics: PrometheusConfig, window: IncidentWindow,
-    followup: JaegerConfig | None = None,
+    question: str, service: HttpHealthConnector, log_path: Path, metrics: PrometheusConfig, window: IncidentWindow,
+    followup: JaegerConfig | None, *, journal: TaskJournal,
 ) -> DiagnosisReport:
     log = JsonlServiceLogConnector(log_path)
-    report = run_health_diagnosis(
-        question, service, service_log=lambda _: log.inspect_window(
-            window, metrics.service, include_trace_candidates=followup is not None,
-        ),
-        check_service_log=True, metric_checks=_configured_metric_checks(metrics, window),
-        check_metrics=True, metric_budget_seconds=metrics.timeout_seconds,
+    log_source = log_path.as_uri()
+    connector = PrometheusConnector(metrics, os.getenv("OPSPILOT_PROMETHEUS_TOKEN"))
+    reads = (
+        WindowRead("inspect_service_health", service.endpoint,
+                   lambda _: {**read_health(service), "tool": "inspect_service_health"},
+                   lambda reason: {**unavailable_read("inspect_service_health", service.endpoint, reason), "health": "unknown"},
+                   service.timeout_seconds),
+        WindowRead("inspect_service_log", log_source, lambda _: {
+            **log.inspect_window(window, metrics.service, include_trace_candidates=followup is not None),
+            "tool": "inspect_service_log",
+        }, lambda reason: {**unavailable_read("inspect_service_log", log_source, reason), "service": metrics.service,
+                           "window_start": window.start.isoformat(), "window_end": window.end.isoformat()}, 0.0),
+        *(_historical_metric(connector, query, window) for query in metrics.queries),
     )
-    report = summarize_incident(report, window, metrics.service)
-    if followup is None:
-        return report
-    token = os.getenv("OPSPILOT_JAEGER_TOKEN")
+    trace_tool = None
+    if followup is not None:
+        token = os.getenv("OPSPILOT_JAEGER_TOKEN")
 
-    def lookup(trace_id: str, remaining: float) -> RequestTraceRead:
-        config = replace(followup, timeout_seconds=min(followup.timeout_seconds, remaining))
-        return JaegerConnector(config, token).inspect_trace(trace_id)
+        def lookup(trace_id: str, remaining: float) -> RequestTraceRead:
+            config = replace(followup, timeout_seconds=remaining)
+            return JaegerConnector(config, token).inspect_trace(trace_id)
 
-    return attach_incident_traces(report, lookup)
+        trace_tool = IncidentTraceTool(JaegerConnector(followup).endpoint, lookup, followup.timeout_seconds)
+
+    return run_incident_diagnosis(question, window, metrics.service, reads, metrics.timeout_seconds, trace_tool, journal)
 
 
 def _investigation_request(target: TargetConfig, message_id: str | None) -> InvestigationRequest:
@@ -475,7 +502,11 @@ def _run_saved_investigation(database: Path, task_id: str, *, announce: bool = F
         if announce:
             print(f"OpsPilot investigation task: {task_id}", file=sys.stderr, flush=True)
         plan = task["plan"]
-        current, run = _prepare_investigation(plan["question"], task["request"], plan["budget"])
+        request = task["request"]
+        if "kind" in request:
+            current, run = _incident_window_plan(plan["question"], request)
+        else:
+            current, run = _prepare_investigation(plan["question"], request, plan["budget"])
         if current != plan:
             raise ValueError("The current investigation workflow differs from the saved plan.")
         journal = TaskJournal(database, task)
@@ -489,7 +520,7 @@ def _run_saved_investigation(database: Path, task_id: str, *, announce: bool = F
 
 
 def _start_investigation(
-    database: Path, request: InvestigationRequest, plan: DiagnosisPlan, *, previous_task_id: str | None = None,
+    database: Path, request: TaskRequest, plan: DiagnosisPlan, *, previous_task_id: str | None = None,
 ) -> StoredReport:
     task = create_task(database, request, plan, previous_task_id=previous_task_id)
     return _run_saved_investigation(database, task["task_id"], announce=True)
@@ -536,7 +567,27 @@ def _prepare_incident_window(
     followup = target.jaeger if args.follow_traces else None
     if args.follow_traces and followup is None:
         raise ValueError("--follow-traces requires a jaeger section in --config.")
-    service = _http_health_tool(health.service_url, health.timeout_seconds, "service_url")
+    prometheus = asdict(metrics)
+    prometheus["queries"] = {
+        query.name: {"metric": query.metric, "threshold": query.threshold, "unit": query.unit}
+        for query in metrics.queries
+    }
+    request: IncidentRequest = {
+        "kind": "incident_window", "service_url": health.service_url, "health_timeout_seconds": health.timeout_seconds,
+        "log_path": str(health.service_log_path.resolve()),
+        "incident_start": window.start.isoformat(), "incident_end": window.end.isoformat(),
+        "prometheus": prometheus, "jaeger": None if followup is None else asdict(followup),
+    }
+    plan, _ = _incident_window_plan(question, request)
+    return plan, partial(_start_investigation, args.db, request, plan)
+
+
+def _incident_window_plan(question: str, request: IncidentRequest) -> tuple[DiagnosisPlan, Callable[..., DiagnosisReport]]:
+    window = parse_incident_window(request["incident_start"], request["incident_end"])
+    service = _http_health_tool(request["service_url"], request["health_timeout_seconds"], "service_url")
+    log_path = Path(request["log_path"])
+    metrics = parse_prometheus_config(request["prometheus"])
+    followup = parse_jaeger_config(request["jaeger"]) if request["jaeger"] is not None else None
     plan: DiagnosisPlan = {
         "question": question,
         "routing": {"workflow": "http_health", "matched_terms": [], "selected_by": "incident_window"},
@@ -548,7 +599,7 @@ def _prepare_incident_window(
             {"tool": "inspect_service_health", "when": "always", "count": 1, "sources": [service.endpoint]},
             {
                 "tool": "inspect_service_log", "when": "always", "count": 1,
-                "sources": [health.service_log_path.as_uri()], "service": metrics.service,
+                "sources": [log_path.as_uri()], "service": metrics.service,
             },
             _metric_plan_check(metrics, always=True, window=window),
         ],
@@ -562,7 +613,7 @@ def _prepare_incident_window(
             "total_timeout_seconds": TRACE_FOLLOWUP_BUDGET_SECONDS,
             "max_response_bytes": MAX_RESPONSE_BYTES, "max_spans": MAX_SPANS,
         })
-    return plan, partial(_run_incident_window, question, service, health.service_log_path, metrics, window, followup)
+    return plan, partial(_run_incident_window, question, service, log_path, metrics, window, followup)
 
 
 def _prepare_request_trace(
@@ -1257,7 +1308,7 @@ def main() -> None:
                 if args.plan:
                     print(json.dumps(plan, indent=2))
                     return
-                if "budget" in plan:
+                if "budget" in plan or plan["routing"].get("selected_by") == "incident_window":
                     with _report_storage_errors(parser):
                         stored = run_diagnostic()
                     print(json.dumps(stored, indent=2))
