@@ -97,5 +97,7 @@ class IncidentTraceDetails(TypedDict):
     log_evidence_index: int | None
     max_lookups: int
     budget_seconds: float
-    stop_reason: Literal["logs_unavailable", "no_valid_trace_ids", "lookups_complete", "budget_exhausted"]
+    stop_reason: Literal[
+        "logs_unavailable", "no_valid_trace_ids", "lookups_complete", "budget_exhausted", "interruption_retry_exhausted",
+    ]
     followups: list[FollowedRequest]

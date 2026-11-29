@@ -35,11 +35,17 @@ def run_incident_diagnosis(
 ) -> DiagnosisReport:
     def collect(_state: _State) -> _State:
         metric_deadline = None
+        metrics_exhausted = any(
+            item["tool"] == "inspect_service_metrics" and item.get("reason") == "time_budget_exhausted"
+            for item in journal.checkpoint["evidence"]
+        )
         for index in range(len(journal.checkpoint["evidence"]), len(reads)):
             tool = reads[index]
             timeout = tool.timeout_seconds
             reason = None
-            if tool.tool == "inspect_service_metrics":
+            if tool.tool == "inspect_service_metrics" and metrics_exhausted:
+                reason = "time_budget_exhausted"
+            elif tool.tool == "inspect_service_metrics":
                 if metric_deadline is None:
                     metric_deadline = (
                         monotonic() + metric_budget_seconds - journal.spent_ms("inspect_service_metrics") / 1000

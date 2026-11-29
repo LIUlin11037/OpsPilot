@@ -122,3 +122,70 @@ def test_expiry_while_saving_the_attempt_does_not_start_a_metric_read(tmp_path, 
     report = run(TaskJournal(database, task), calls, budget=1.0)
     assert [step for step, _ in calls] == ["inspect_service_health", "inspect_service_log"]
     assert report["evidence"][2]["reason"] == "time_budget_exhausted"
+
+
+def test_two_interruptions_are_shown_as_a_trace_stop_reason(tmp_path):
+    database = tmp_path / "reports.sqlite3"
+    task_id = create(database)["task_id"]
+    calls = []
+    for _ in range(2):
+        with pytest.raises(Interrupted):
+            run(TaskJournal(database, load_task(database, task_id)), calls,
+                traces=trace_tool(calls, interrupted=A), ids=(A,))
+
+    report = run(TaskJournal(database, load_task(database, task_id)), calls, traces=trace_tool(calls))
+    assert [step for step, _ in calls if step == A] == [A, A]
+    assert report["incident_traces"]["stop_reason"] == "interruption_retry_exhausted"
+    assert report["incident_traces"]["followups"] == [
+        {"candidate_index": 0, "skipped_reason": "interruption_retry_exhausted"},
+    ]
+
+
+def test_resume_cannot_reopen_an_exhausted_trace_stage(tmp_path, monkeypatch):
+    database = tmp_path / "reports.sqlite3"
+    task = create(database)
+    calls = []
+
+    class StopAfterSavedSkip(TaskJournal):
+        def finish_incident_read(self, checkpoint, evidence, duration_ms):
+            super().finish_incident_read(checkpoint, evidence, duration_ms)
+            if evidence is None:
+                raise Interrupted
+
+    with monkeypatch.context() as patch:
+        ticks = iter((0.0, 11.0))
+        patch.setattr("opspilot.core.incident_traces.monotonic", lambda: next(ticks))
+        with pytest.raises(Interrupted):
+            run(StopAfterSavedSkip(database, task), calls, traces=trace_tool(calls))
+
+    report = run(TaskJournal(database, load_task(database, task["task_id"])), calls, traces=trace_tool(calls))
+    assert [step for step, _ in calls] == ["inspect_service_health", "inspect_service_log", "inspect_service_metrics"]
+    assert [item["skipped_reason"] for item in report["incident_traces"]["followups"]] == ["budget_exhausted"] * 3
+
+
+def test_resume_cannot_reopen_an_exhausted_metric_stage(tmp_path, monkeypatch):
+    database = tmp_path / "reports.sqlite3"
+    task = create(database)
+    calls = []
+    base = readers(calls)
+    metric = base[-1]
+    reads = (*base, WindowRead(metric.tool, metric.source, lambda timeout: {
+        **metric.read(timeout), "query_name": "latency_p95",
+    }, lambda reason: {**metric.unavailable(reason), "query_name": "latency_p95"}, 2.0))
+
+    class StopAfterSavedCutoff(TaskJournal):
+        def finish_incident_read(self, checkpoint, evidence, duration_ms):
+            super().finish_incident_read(checkpoint, evidence, duration_ms)
+            if evidence["tool"] == "inspect_service_metrics":
+                raise Interrupted
+
+    with monkeypatch.context() as patch:
+        ticks = iter((0.0, 2.0))
+        patch.setattr("opspilot.core.incident_diagnosis.monotonic", lambda: next(ticks))
+        with pytest.raises(Interrupted):
+            run_incident_diagnosis("Check window", WINDOW, "orders", reads, 1.0, None, StopAfterSavedCutoff(database, task))
+
+    journal = TaskJournal(database, load_task(database, task["task_id"]))
+    report = run_incident_diagnosis("Check window", WINDOW, "orders", reads, 1.0, None, journal)
+    assert [step for step, _ in calls] == ["inspect_service_health", "inspect_service_log"]
+    assert [item["reason"] for item in report["evidence"][2:]] == ["time_budget_exhausted"] * 2

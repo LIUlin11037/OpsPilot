@@ -87,19 +87,21 @@ def attach_incident_traces(
         trace_id = candidates[candidate_index]["trace_id"]
         remaining = deadline - monotonic()
         skipped: Literal["budget_exhausted", "lookup_limit_exhausted", "interruption_retry_exhausted"] | None = None
-        if remaining <= 0:
+        if journal is not None and journal.attempt_count(_TRACE) >= MAX_INCIDENT_TRACE_LOOKUPS:
+            skipped = "lookup_limit_exhausted"
+        elif remaining <= 0 or details["stop_reason"] == "budget_exhausted":
             skipped = "budget_exhausted"
         elif journal is not None and trace_tool is not None:
             remaining = min(remaining, trace_tool.timeout_seconds)
-            if journal.attempt_count(_TRACE) >= MAX_INCIDENT_TRACE_LOOKUPS:
-                skipped = "lookup_limit_exhausted"
-            elif not journal.begin_incident_read(
+            if not journal.begin_incident_read(
                 first_trace_step + candidate_index, _TRACE, trace_tool.endpoint(trace_id), remaining * 1000,
             ):
                 skipped = "interruption_retry_exhausted"
         if skipped is not None:
             if skipped != "interruption_retry_exhausted":
                 details["stop_reason"] = "budget_exhausted"
+            elif details["stop_reason"] == "lookups_complete":
+                details["stop_reason"] = "interruption_retry_exhausted"
             details["followups"].append({"candidate_index": candidate_index, "skipped_reason": skipped})
             save(None, 0.0)
             continue
