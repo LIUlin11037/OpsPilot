@@ -1,0 +1,137 @@
+from http.client import HTTPConnection
+import json
+from time import sleep
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from opspilot.core.incident_window import parse_incident_window
+
+
+WINDOW = parse_incident_window("2000-01-01T00:00:00Z", "2000-01-01T00:02:00Z")
+START = 946684800000000000
+END = 946684920000000000
+TRACE_A = "12345678123456781234567812345678"
+TRACE_B = "abcdef12abcdef12abcdef12abcdef12"
+
+
+def _connector(url, token=None, **options):
+    from opspilot.connectors.loki import LokiConnector
+    from opspilot.loki_config import parse_loki_config
+
+    return LokiConnector(parse_loki_config({"base_url": url, **options}), token)
+
+
+def _line(stamp, level="INFO", trace_id=None):
+    return [str(stamp), json.dumps({"level": level, "trace_id": trace_id, "message": "private text"})]
+
+
+def _stream(service, *values):
+    return {"stream": {"app": service}, "values": values}
+
+
+def _body(*streams):
+    return json.dumps({"status": "success", "data": {"resultType": "streams", "result": streams}}).encode()
+
+
+def test_bounded_exact_get_and_nanosecond_order(processing_service, monkeypatch):
+    from opspilot.connectors import loki
+
+    class CaptureHeaders(HTTPConnection):
+        def request(self, method, path, *, headers):
+            assert method == "GET"
+            assert headers["X-Scope-OrgID"] == "test-org"
+            assert headers["Authorization"] == "Bearer readonly-key"
+            super().request(method, path, headers=headers)
+
+    monkeypatch.setattr(loki, "HTTPConnection", CaptureHeaders)
+    body = _body(
+        _stream("api/main", _line(START, "INFO"), _line(END - 2, "ERROR", TRACE_A)),
+        _stream("api/main", _line(END, "FATAL", TRACE_B), _line(END - 1, "ERROR", TRACE_A)),
+    )
+    with processing_service(lambda _: (200, body)) as (url, requests):
+        read = _connector(url, "readonly-key", tenant="test-org", service_label="app", max_entries=4).inspect_window(
+            WINDOW, "api/main", include_trace_candidates=True,
+        )
+
+    assert len(requests) == 1
+    parsed = urlsplit(requests[0])
+    assert parsed.path == "/processing/loki/api/v1/query_range"
+    assert parse_qs(parsed.query) == {
+        "query": ['{app="api/main"}'], "start": [str(START)], "end": [str(END + 1)],
+        "limit": ["5"], "direction": ["backward"],
+    }
+    assert read["outcome"] == "observed" and read["scope_complete"] is True
+    assert (read["matched_entries"], read["error_count"]) == (4, 3)
+    selection = read["trace_candidates"]
+    assert [x["trace_id"] for x in selection["candidates"]] == [TRACE_B, TRACE_A]
+    assert [x["timestamp_unix_nano"] for x in selection["candidates"]] == [str(END), str(END - 1)]
+    assert selection["duplicate_rows"] == 1
+    assert "readonly-key" not in repr(read) and "private text" not in repr(read)
+
+
+def test_partial_rows_keep_only_valid_records_inside_scope(processing_service):
+    body = _body(
+        _stream("neighbor", _line(END, "ERROR", TRACE_A)),
+        _stream("api", _line(END + 1, "ERROR", TRACE_A), _line(START - 1, "ERROR", TRACE_A),
+                [str(END), "bad json"], _line(END, "ERROR", TRACE_B)),
+    )
+    with processing_service(lambda _: (200, body)) as (url, _):
+        read = _connector(url, service_label="app").inspect_window(WINDOW, "api", include_trace_candidates=True)
+    assert read["scope_complete"] is False
+    assert (read["matched_entries"], read["error_count"], read["invalid_entries"], read["out_of_scope_entries"]) == (1, 1, 1, 3)
+    assert [x["trace_id"] for x in read["trace_candidates"]["candidates"]] == [TRACE_B]
+
+
+def test_entry_limit_keeps_newest_and_marks_incomplete(processing_service):
+    body = _body(_stream("api", _line(START, "ERROR", TRACE_A), _line(END)))
+    with processing_service(lambda _: (200, body)) as (url, _):
+        read = _connector(url, service_label="app", max_entries=1).inspect_window(WINDOW, "api")
+    assert read["scope_complete"] is False and read["truncated"] is True
+    assert read["matched_entries"] == 1 and read["error_count"] == 0
+    assert "trace_candidates" not in read
+
+
+@pytest.mark.parametrize(("status", "body", "outcome", "reason"), [
+    (200, _body(), "observed", None),
+    (200, b'{"status":"success","data":{"resultType":"streams"}}', "missing", "invalid_response"),
+    (200, b" " * (1024 * 1024 + 1), "missing", "response_limit"),
+    (302, b"", "missing", "unexpected_http_status"),
+    (401, b"token body", "missing", "authentication_failed"),
+    (403, b"token body", "missing", "access_denied"),
+])
+def test_zero_or_failed_queries_remain_distinct(processing_service, status, body, outcome, reason):
+    with processing_service(lambda _: (status, body)) as (url, requests):
+        read = _connector(url).inspect_window(WINDOW, "api")
+    assert len(requests) == 1
+    assert (read["outcome"], read.get("reason")) == (outcome, reason)
+    assert read["scope_complete"] is (outcome == "observed")
+    assert read.get("error_count") == (0 if outcome == "observed" else None)
+
+
+def test_timeout_is_not_an_empty_result(processing_service):
+    def slow(_):
+        sleep(0.2)
+        return 200, _body()
+
+    with processing_service(slow) as (url, _):
+        read = _connector(url, timeout_seconds=0.05).inspect_window(WINDOW, "api")
+    assert read["outcome"] == "timeout" and read["reason"] == "request_timeout"
+
+
+def test_credentials_are_not_sent_over_nonlocal_http():
+    read = _connector("http://example.invalid", "secret").inspect_window(WINDOW, "api")
+    assert read["reason"] == "insecure_auth_endpoint"
+
+
+@pytest.mark.parametrize("options", [
+    {"base_url": "https://user:secret@example.test"},
+    {"base_url": "https://example.test?token=secret"},
+    {"service_label": 'app=~".*"'}, {"tenant": "one|two"}, {"tenant": None},
+    {"max_entries": True}, {"max_entries": 501}, {"timeout_seconds": 10.01},
+])
+def test_loki_rejects_invalid_config(options):
+    from opspilot.loki_config import parse_loki_config
+
+    with pytest.raises(ValueError, match="loki"):
+        parse_loki_config({"base_url": "https://example.test", **options})

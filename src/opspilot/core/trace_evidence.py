@@ -68,11 +68,16 @@ class RequestTraceSummary(TypedDict):
     gaps: list[str]
 
 
-class TraceLogCandidate(TypedDict):
+class _TraceLogCandidateFields(TypedDict):
     trace_id: str
-    line_number: int
     timestamp: str
     level: str
+
+
+class TraceLogCandidate(_TraceLogCandidateFields, total=False):
+    line_number: int
+    loki_row: int
+    timestamp_unix_nano: str
 
 
 class TraceLogSelection(TypedDict):

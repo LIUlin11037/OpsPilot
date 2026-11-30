@@ -1,0 +1,238 @@
+"""Read scoped service-log evidence from Loki's range query API."""
+
+import json
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from time import monotonic
+from urllib.parse import quote, urlencode, urlsplit
+
+from opspilot.connectors.http_deadline import connect_before_deadline, interrupt_at_deadline, is_loopback, remaining_time
+from opspilot.core.diagnosis import SERVICE_LOG_ERROR_LEVELS, ServiceLogRead
+from opspilot.core.incident_window import IncidentWindow
+from opspilot.core.trace_evidence import MAX_INCIDENT_TRACE_LOOKUPS, TraceLogSelection, normalize_trace_id
+from opspilot.loki_config import LOKI_MAX_RESPONSE_BYTES, LokiConfig
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_NANOSECONDS = 1_000_000_000
+_HTTP_ERRORS = {401: "authentication_failed", 403: "access_denied", 408: "request_timeout", 504: "request_timeout"}
+
+
+class _LokiReadError(Exception):
+    pass
+
+
+def _unix_nanoseconds(stamp: datetime) -> int:
+    delta = stamp - _EPOCH
+    return (delta.days * 86400 + delta.seconds) * _NANOSECONDS + delta.microseconds * 1000
+
+
+def _timestamp(nanoseconds: int) -> str:
+    seconds, fraction = divmod(nanoseconds, _NANOSECONDS)
+    stamp = datetime.fromtimestamp(seconds, timezone.utc)
+    return f"{stamp.strftime('%Y-%m-%dT%H:%M:%S')}.{fraction:09d}+00:00"
+
+
+def _parse_stamp(value: object) -> int:
+    if not isinstance(value, str) or not -1 < len(value) <= 20:
+        raise ValueError
+    digits = value.removeprefix("-")
+    if not digits.isascii() or not digits.isdecimal() or len(digits) > 19:
+        raise ValueError
+    stamp = int(value)
+    if not -(2**63) <= stamp < 2**63:
+        raise ValueError
+    return stamp
+
+
+@dataclass(frozen=True)
+class _LogRow:
+    stamp: int
+    ordinal: int
+    level: str
+    trace_id: object
+
+
+def _select_traces(rows: list[_LogRow]) -> TraceLogSelection:
+    selection: TraceLogSelection = {"candidates": [], "missing_ids": 0, "invalid_ids": 0, "duplicate_rows": 0, "over_limit": 0}
+    seen = set()
+    for row in rows:
+        if row.trace_id is None:
+            selection["missing_ids"] += 1
+            continue
+        try:
+            if not isinstance(row.trace_id, str):
+                raise ValueError
+            trace_id = normalize_trace_id(row.trace_id)
+        except ValueError:
+            selection["invalid_ids"] += 1
+            continue
+        if trace_id in seen:
+            selection["duplicate_rows"] += 1
+            continue
+        seen.add(trace_id)
+        if len(selection["candidates"]) >= MAX_INCIDENT_TRACE_LOOKUPS:
+            selection["over_limit"] += 1
+            continue
+        selection["candidates"].append({
+            "trace_id": trace_id, "timestamp": _timestamp(row.stamp), "level": row.level,
+            "timestamp_unix_nano": str(row.stamp), "loki_row": row.ordinal,
+        })
+    return selection
+
+
+def _stream_rows(streams: list, label: str, service: str) -> Iterator[tuple[str, object]]:
+    for stream in streams:
+        if not isinstance(stream, dict) or not isinstance(stream.get("values"), list):
+            yield "invalid", None
+            continue
+        labels = stream.get("stream")
+        if not isinstance(labels, dict) or not isinstance(labels.get(label), str):
+            yield "invalid", None
+            continue
+        scope = "scoped" if labels[label] == service else "out_of_scope"
+        for value in stream["values"]:
+            yield scope, value
+
+
+def _parse_rows(
+    result: ServiceLogRead, body: bytearray, config: LokiConfig, service: str, start: int, end: int,
+    include_trace_candidates: bool,
+) -> None:
+    payload = json.loads(body)
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        raise ValueError
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("resultType") != "streams" or not isinstance(data.get("result"), list):
+        raise ValueError
+
+    rows: list[_LogRow] = []
+    invalid = out_of_scope = ordinal = 0
+    for ordinal, (scope, value) in enumerate(_stream_rows(data["result"], config.service_label, service), 1):
+        if scope == "out_of_scope":
+            out_of_scope += 1
+            continue
+        try:
+            if not isinstance(value, list) or len(value) not in (2, 3) or not isinstance(value[1], str):
+                raise ValueError
+            stamp = _parse_stamp(value[0])
+            if not start <= stamp <= end:
+                out_of_scope += 1
+                continue
+            entry = json.loads(value[1])
+            level = entry.get("level") if isinstance(entry, dict) else None
+            if not isinstance(level, str) or not level.strip():
+                raise ValueError
+        except (ValueError, RecursionError):
+            invalid += 1
+            continue
+        rows.append(_LogRow(stamp, ordinal, level.strip().upper(), entry.get("trace_id")))
+
+    rows.sort(key=lambda row: (-row.stamp, row.ordinal))
+    retained = rows[:config.max_entries]
+    errors = [row for row in retained if row.level in SERVICE_LOG_ERROR_LEVELS]
+    truncated = ordinal > config.max_entries
+    gaps = [
+        name for name, present in (
+            ("entry_limit", truncated), ("invalid_log_record", invalid), ("out_of_scope_log_record", out_of_scope),
+            ("backend_warnings", payload.get("warnings")),
+        ) if present
+    ]
+    result.update(
+        outcome="observed", scope_complete=not gaps, received_entries=ordinal, matched_entries=len(retained),
+        error_count=len(errors), invalid_entries=invalid, out_of_scope_entries=out_of_scope, truncated=truncated,
+        log_gaps=gaps,
+    )
+    if include_trace_candidates:
+        result["trace_candidates"] = _select_traces(errors)
+
+
+@dataclass(frozen=True)
+class LokiConnector:
+    config: LokiConfig
+    token: str | None = field(default=None, repr=False)
+
+    def unavailable(self, window: IncidentWindow, service: str, reason: str) -> ServiceLogRead:
+        return {
+            "source": self.config.endpoint, "observed_at": datetime.now(timezone.utc).isoformat(),
+            "window_start": window.start.isoformat(), "window_end": window.end.isoformat(), "service": service,
+            "log_backend": "loki", "service_label": self.config.service_label, "tenant": self.config.tenant,
+            "scope_complete": False, "outcome": "timeout" if reason == "request_timeout" else "missing",
+            "reason": reason,
+        }
+
+    def _get(self, params: dict[str, str | int], body: bytearray) -> int:
+        url = urlsplit(self.config.endpoint)
+        host = url.hostname
+        if host is None:
+            raise _LokiReadError("invalid_request")
+        headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+        if self.token:
+            if url.scheme != "https" and not is_loopback(host):
+                raise _LokiReadError("insecure_auth_endpoint")
+            headers["Authorization"] = f"Bearer {self.token}"
+        if self.config.tenant is not None:
+            headers["X-Scope-OrgID"] = self.config.tenant
+        path = quote(url.path, safe="/%:@!$&'()*+,;=") + "?" + urlencode(params)
+        connection_type = HTTPSConnection if url.scheme == "https" else HTTPConnection
+        timeout = self.config.timeout_seconds
+        deadline = monotonic() + timeout
+        connection = connection_type(host, url.port, timeout=timeout)
+        with closing(connect_before_deadline(connection, deadline)):
+            with interrupt_at_deadline(connection.sock, deadline):
+                connection.request("GET", path, headers=headers)
+                with connection.getresponse() as response:
+                    remaining_time(deadline)
+                    if response.status != 200:
+                        return response.status
+                    if response.length is not None and response.length > LOKI_MAX_RESPONSE_BYTES:
+                        raise _LokiReadError("response_limit")
+                    while not response.isclosed():
+                        remaining_time(deadline)
+                        chunk = response.read1(min(16384, LOKI_MAX_RESPONSE_BYTES + 1 - len(body)))
+                        remaining_time(deadline)
+                        if not chunk:
+                            break
+                        body.extend(chunk)
+                        if len(body) > LOKI_MAX_RESPONSE_BYTES:
+                            raise _LokiReadError("response_limit")
+                    if response.length:
+                        raise _LokiReadError("invalid_response")
+                    return response.status
+
+    def inspect_window(
+        self, window: IncidentWindow, service: str, *, include_trace_candidates: bool = False,
+    ) -> ServiceLogRead:
+        selector = self.config.selector(service)
+        start, end = _unix_nanoseconds(window.start), _unix_nanoseconds(window.end)
+        params = {
+            "query": selector, "start": start, "end": end + 1,
+            "limit": self.config.max_entries + 1, "direction": "backward",
+        }
+        body = bytearray()
+        status = None
+        try:
+            status = self._get(params, body)
+            if status != 200:
+                raise _LokiReadError(_HTTP_ERRORS.get(status, "unexpected_http_status"))
+        except TimeoutError:
+            return self.unavailable(window, service, "request_timeout")
+        except (OSError, HTTPException):
+            return self.unavailable(window, service, "transport_error")
+        except (ValueError, _LokiReadError) as error:
+            reason = str(error) if isinstance(error, _LokiReadError) else "invalid_request"
+            result = self.unavailable(window, service, reason)
+            if status is not None:
+                result["http_status"] = status
+            return result
+
+        result = self.unavailable(window, service, "invalid_response")
+        result["http_status"] = status
+        try:
+            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates)
+        except (ValueError, RecursionError):
+            return result
+        del result["reason"]
+        return result

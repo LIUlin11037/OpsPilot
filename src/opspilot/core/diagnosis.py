@@ -17,6 +17,7 @@ from opspilot.core.trace_evidence import (
 
 UnavailableOutcome = Literal["timeout", "missing"]
 ObservationOutcome = Literal["observed", UnavailableOutcome]
+SERVICE_LOG_ERROR_LEVELS = frozenset({"ERROR", "CRITICAL", "FATAL"})
 ToolName = Literal[
     "inspect_queue", "inspect_consumer", "inspect_processing", "inspect_target_trace",
     "inspect_service_health", "inspect_dependency_health", "inspect_consumer_endpoint",
@@ -107,6 +108,19 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
     error_count: int
     reason: str
     trace_candidates: TraceLogSelection
+    service: str
+    matched_entries: int
+    unscoped_entries: int
+    log_backend: Literal["loki"]
+    service_label: str
+    tenant: str | None
+    scope_complete: bool
+    received_entries: int
+    invalid_entries: int
+    out_of_scope_entries: int
+    truncated: bool
+    log_gaps: list[str]
+    http_status: int
 
 
 class ServiceLogEvidence(ServiceLogRead):

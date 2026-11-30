@@ -5,14 +5,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from opspilot.core.diagnosis import ServiceLogRead
+from opspilot.core.diagnosis import SERVICE_LOG_ERROR_LEVELS, ServiceLogRead
 from opspilot.core.incident_window import IncidentWindow
 from opspilot.core.trace_evidence import (
     MAX_INCIDENT_TRACE_LOOKUPS, TraceLogCandidate, TraceLogSelection, normalize_trace_id,
 )
 
 _MAX_LOG_BYTES = 1024 * 1024
-_ERROR_LEVELS = {"ERROR", "CRITICAL", "FATAL"}
 _LOOKBACK = timedelta(minutes=5)
 
 
@@ -56,7 +55,7 @@ def _log_counts(
             continue
         matched += 1
         level = level.strip().upper()
-        if level not in _ERROR_LEVELS:
+        if level not in SERVICE_LOG_ERROR_LEVELS:
             continue
         errors += 1
         if selection is None:
@@ -87,12 +86,6 @@ def _log_counts(
     return errors, matched, unscoped, selection
 
 
-class ScopedServiceLogRead(ServiceLogRead, total=False):
-    service: str
-    matched_entries: int
-    unscoped_entries: int
-
-
 @dataclass(frozen=True)
 class JsonlServiceLogConnector:
     path: Path
@@ -103,13 +96,13 @@ class JsonlServiceLogConnector:
 
     def inspect_window(
         self, window: IncidentWindow, service: str, *, include_trace_candidates: bool = False,
-    ) -> ScopedServiceLogRead:
+    ) -> ServiceLogRead:
         return self._inspect(window.start, window.end, service=service, include_trace_candidates=include_trace_candidates)
 
     def _inspect(
         self, start: datetime, end: datetime, *, service: str | None = None, include_trace_candidates: bool = False,
-    ) -> ScopedServiceLogRead:
-        result: ScopedServiceLogRead = {
+    ) -> ServiceLogRead:
+        result: ServiceLogRead = {
             "source": self.path.absolute().as_uri(),
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "window_start": start.isoformat(),

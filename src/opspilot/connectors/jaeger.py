@@ -3,18 +3,15 @@
 import json
 import re
 from collections.abc import Iterator
-from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeoutError
-from contextlib import closing, contextmanager
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
-from ipaddress import ip_address
-from socket import SHUT_RDWR, socket
-from threading import Thread, Timer
 from time import monotonic
 from typing import Literal, cast
 from urllib.parse import quote, urlsplit
 
+from opspilot.connectors.http_deadline import connect_before_deadline, interrupt_at_deadline, is_loopback, remaining_time
 from opspilot.core.trace_evidence import RequestTraceRead, TraceSpan, normalize_trace_id
 from opspilot.jaeger_config import MAX_RESPONSE_BYTES, MAX_SPANS, JaegerConfig
 
@@ -158,77 +155,6 @@ def _parse_spans(body: bytearray, trace_id: str, spans: list[TraceSpan], gaps: s
                 spans.append(span)
 
 
-def _loopback(host: str) -> bool:
-    try:
-        return ip_address(host).is_loopback
-    except ValueError:
-        return host == "localhost"
-
-
-def _remaining(deadline: float) -> float:
-    remaining = deadline - monotonic()
-    if remaining <= 0:
-        raise TimeoutError
-    return remaining
-
-
-def _connect_before_deadline(connection: HTTPConnection, deadline: float) -> HTTPConnection:
-    _remaining(deadline)
-    result: Future[Exception | None] = Future()
-
-    def connect() -> None:
-        failure = None
-        try:
-            connection.connect()
-        except Exception as error:
-            connection.close()
-            failure = error
-        try:
-            result.set_result(failure)
-        except InvalidStateError:
-            connection.close()
-
-    # DNS and connection attempts across addresses can outlive a socket timeout.
-    # The worker only connects. A connection that arrives late is closed without sending a GET.
-    Thread(target=connect, daemon=True).start()
-    try:
-        failure = result.result(timeout=_remaining(deadline))
-    except (FutureTimeoutError, TimeoutError) as error:
-        if not result.cancel():
-            connection.close()
-        raise TimeoutError from error
-    if failure is not None:
-        raise failure
-    return connection
-
-
-@contextmanager
-def _interrupt_at_deadline(sock: socket | None, deadline: float) -> Iterator[None]:
-    remaining = _remaining(deadline)
-    if sock is None:
-        yield
-        return
-
-    def interrupt() -> None:
-        try:
-            sock.shutdown(SHUT_RDWR)
-        except OSError:
-            pass
-
-    # http.client may perform several reads for headers or chunk framing. Bound those waits together.
-    timer = Timer(remaining, interrupt)
-    timer.daemon = True
-    timer.start()
-    try:
-        yield
-    except (OSError, HTTPException) as error:
-        if monotonic() >= deadline:
-            raise TimeoutError from error
-        raise
-    finally:
-        timer.cancel()
-
-
 @dataclass(frozen=True)
 class JaegerConnector:
     config: JaegerConfig
@@ -243,28 +169,28 @@ class JaegerConnector:
         connection_type = HTTPSConnection if url.scheme == "https" else HTTPConnection
         headers = {"Accept": "application/json"}
         if self.token:
-            if url.scheme != "https" and not _loopback(host):
+            if url.scheme != "https" and not is_loopback(host):
                 raise _ReadFailure("insecure_auth_endpoint")
             headers["Authorization"] = f"Bearer {self.token}"
         timeout = self.config.timeout_seconds
         deadline = monotonic() + timeout
         path = quote(url.path, safe="/%:@!$&'()*+,;=")
         connection = connection_type(host, url.port, timeout=timeout)
-        with closing(_connect_before_deadline(connection, deadline)):
+        with closing(connect_before_deadline(connection, deadline)):
             sock = connection.sock
-            with _interrupt_at_deadline(sock, deadline):
+            with interrupt_at_deadline(sock, deadline):
                 connection.request("GET", path, headers=headers)
-                _remaining(deadline)
+                remaining_time(deadline)
                 with connection.getresponse() as response:
-                    _remaining(deadline)
+                    remaining_time(deadline)
                     if response.status not in (200, 404):
                         return response.status
                     if response.length is not None and response.length > MAX_RESPONSE_BYTES:
                         raise _ReadFailure("response_limit")
                     while not response.isclosed():
-                        _remaining(deadline)
+                        remaining_time(deadline)
                         chunk = response.read1(min(16384, MAX_RESPONSE_BYTES + 1 - len(body)))
-                        _remaining(deadline)
+                        remaining_time(deadline)
                         if not chunk:
                             break
                         body.extend(chunk)

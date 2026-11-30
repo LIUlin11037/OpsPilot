@@ -115,6 +115,8 @@ def test_timeout_does_not_turn_into_an_empty_lookup(monkeypatch):
 
 @pytest.mark.parametrize("phase", ["headers", "last_read"])
 def test_late_http_result_cannot_report_success(phase, monkeypatch):
+    from opspilot.connectors import http_deadline
+
     now = 0.0
 
     class Response:
@@ -160,6 +162,7 @@ def test_late_http_result_cannot_report_success(phase, monkeypatch):
 
     monkeypatch.setattr(jaeger, "HTTPConnection", Connection)
     monkeypatch.setattr(jaeger, "monotonic", lambda: now)
+    monkeypatch.setattr(http_deadline, "monotonic", lambda: now)
     read = JaegerConnector(parse_jaeger_config({"base_url": "http://127.0.0.1"})).inspect_trace(TRACE_ID)
     assert read["outcome"] == "timeout" and read["reason"] == "request_timeout" and not read["spans"]
 
