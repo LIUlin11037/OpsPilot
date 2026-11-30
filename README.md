@@ -290,6 +290,8 @@ HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p9
 
 历史调查默认保存执行进度。用 `task` 查看已保存证据，`resume` 续跑原任务，或用 `recheck` 按同一窗口重新取证。 [恢复用法与进程中断验收](docs/v2.0-incident-recovery.md)
 
+已有集中日志的服务可以配置 Loki 查询指定历史窗口，并将同一份证据用于追踪、恢复和离线对比。 [Loki 接入指南与验收](docs/v2.1-loki-incident-logs.md)
+
 原版 Caddy 网关与上游已通过独立接入验收，关联了真实访问日志、Prometheus 指标和 Jaeger 追踪。 [接入指南](docs/first-caddy-onboarding.md) · [验收与复现](docs/v1.9-caddy-onboarding-acceptance.md)
 
 Traefik 隔离示例提供完整的首次配置、故障对照和历史复查步骤。[跨项目接入指南](docs/v1.3-independent-traefik.md)

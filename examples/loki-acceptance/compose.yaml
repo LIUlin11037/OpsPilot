@@ -1,0 +1,14 @@
+services:
+  loki:
+    image: grafana/loki:3.6.7
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+      - -auth.enabled=true
+      - -reporting.enabled=false
+    ports:
+      - "127.0.0.1::3100"
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1::16686"
+      - "127.0.0.1::4318"
