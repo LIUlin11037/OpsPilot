@@ -274,6 +274,8 @@ JSON 报告包含任务 ID、用户提交的问题、诊断状态和结论。每
 
 在已安装 OpsPilot 的环境里运行 `python examples/diagnostic-regression/run.py`，用固定观测重跑真实的诊断和报告入口。命令会指出哪个案例的结论、证据或范围偏离了预期。[回归用法与验收记录](docs/v1.5-diagnostic-regression.md)
 
+运行 `python examples/diagnostic-regression/incident_accuracy.py` 可检查历史调查中的误报、漏报、证据归属和证据不足。 [评测案例与故障报告阅读示例](docs/v2.2-incident-accuracy.md)
+
 ## 按 Trace ID 追踪请求
 
 目标提供 Jaeger 2 的 v3 只读查询入口时，可以用 `diagnose-auto --trace-id` 查看这次请求经过的服务和各段记录。JSON 和 Markdown 报告引用观察到的错误和缺失的父跨度。 [配置与两服务验收](docs/v1.6-request-trace.md)
