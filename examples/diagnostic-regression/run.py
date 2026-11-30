@@ -22,6 +22,9 @@ HOST = "127.0.0.1"
 SERVICE = "orders"
 QUEUE_PATH = "/api/queues/%2F/orders"
 QUERY_PATH = "/api/v1/query_range"
+LOKI_PATH = "/loki/api/v1/query_range"
+LOKI_TENANT = "accuracy-fixture"
+TRACE_PATH = "/api/v3/traces/"
 WINDOW_SECONDS = 30
 STEP_SECONDS = 5
 METRIC_CONFIG = {
@@ -50,18 +53,29 @@ runpy.run_module('opspilot', run_name='__main__', alter_sys=True)
 """
 
 
+def fixture_timestamp(value: str) -> datetime:
+    return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+
+
 class FixtureServer(ThreadingHTTPServer):
     def __init__(self, inputs: dict[str, Any]) -> None:
         self.inputs = inputs
+        self.service = inputs.get("service", SERVICE)
         self.unexpected: list[str] = []
         super().__init__((HOST, 0), FixtureHandler)
 
-    def reply(self, request: str) -> tuple[int, object | None]:
+    def reply(self, request: str, tenant: str | None = None) -> tuple[int, object | None]:
         url = urlsplit(request)
-        if request == f"/{SERVICE}/" and "http_status" in self.inputs:
+        if request == f"/{self.service}/" and "http_status" in self.inputs:
             return self.inputs["http_status"], None
         if request == QUEUE_PATH and "queue" in self.inputs:
             return 200, self.inputs["queue"]
+        if url.path == LOKI_PATH and "loki" in self.inputs:
+            return self.loki_reply(url.query, tenant)
+        if url.path.startswith(TRACE_PATH) and "jaeger" in self.inputs and not url.query:
+            case = self.inputs["jaeger"]
+            if url.path == TRACE_PATH + case["requested_id"]:
+                return 200, case["response"]
         if url.path != QUERY_PATH or "metrics" not in self.inputs:
             raise ValueError(f"Unexpected fixture request {request}")
 
@@ -73,7 +87,7 @@ class FixtureServer(ThreadingHTTPServer):
         if step != STEP_SECONDS:
             raise ValueError(f"Unexpected metric step in {request}")
         if "window" in self.inputs:
-            window_start, window_end = map(datetime.fromisoformat, self.inputs["window"])
+            window_start, window_end = map(fixture_timestamp, self.inputs["window"])
             interval = (int(window_start.timestamp()) + 60, int(window_end.timestamp()))
         else:
             interval = (end - WINDOW_SECONDS, end)
@@ -85,7 +99,7 @@ class FixtureServer(ThreadingHTTPServer):
         metric_names = {metric for metric, _ in selectors}
         if len(metric_names) != 1 or not metric_names <= metrics.keys():
             raise ValueError(f"Unexpected metric query in {request}")
-        if any(JOB_MATCHERS.findall(labels) != [("=", SERVICE)] for _, labels in selectors):
+        if any(JOB_MATCHERS.findall(labels) != [("=", self.service)] for _, labels in selectors):
             raise ValueError(f"Unexpected metric scope in {request}")
         metric, = metric_names
         samples = self.inputs["metrics"][metrics[metric]]
@@ -98,12 +112,24 @@ class FixtureServer(ThreadingHTTPServer):
             },
         }
 
+    def loki_reply(self, query: str, tenant: str | None) -> tuple[int, object]:
+        start, end = (int(fixture_timestamp(value).timestamp()) for value in self.inputs["window"])
+        fixture = self.inputs["loki"]
+        expected = {
+            "query": [f'{{service_name="{self.service}"}}'], "start": [str(start * 10**9)],
+            "end": [str(end * 10**9 + 1)], "limit": [str(fixture.get("max_entries", 500) + 1)],
+            "direction": ["backward"],
+        }
+        if tenant != LOKI_TENANT or parse_qs(query, keep_blank_values=True) != expected:
+            raise ValueError("Unexpected Loki query scope, limit or tenant.")
+        return 200, {"status": "success", "data": {"resultType": "streams", "result": fixture["streams"]}}
+
 
 class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         server = cast(FixtureServer, self.server)
         try:
-            code, payload = server.reply(self.path)
+            code, payload = server.reply(self.path, self.headers.get("X-Scope-OrgID"))
         except (KeyError, TypeError, ValueError) as error:
             server.unexpected.append(str(error))
             code, payload = 400, None
@@ -131,6 +157,7 @@ def fixture_server(inputs: dict[str, Any]) -> Iterator[FixtureServer]:
 
 def build_diagnosis_args(case: dict[str, Any], base: str, directory: Path) -> list[str]:
     inputs = case["inputs"]
+    service = inputs.get("service", SERVICE)
     options: list[str] = []
     if "queue" in inputs:
         config = {"rabbitmq": {
@@ -139,19 +166,27 @@ def build_diagnosis_args(case: dict[str, Any], base: str, directory: Path) -> li
         (directory / "processing.json").write_text(json.dumps(inputs["processing"]), encoding="utf-8")
         options.extend(("--workflow", "queue", "--message-id", inputs["message_id"]))
     else:
-        health = {"service_url": f"{base}/{SERVICE}/"}
+        health = {"service_url": f"{base}/{service}/"}
         config = {"health": health}
         if "metrics" in inputs:
             config["prometheus"] = {
-                "base_url": base, "service": SERVICE, "window_seconds": WINDOW_SECONDS, "step_seconds": STEP_SECONDS,
+                "base_url": base, "service": service, "window_seconds": WINDOW_SECONDS, "step_seconds": STEP_SECONDS,
                 "queries": {name: METRIC_CONFIG[name] for name in inputs["metrics"]},
             }
         if "window" in inputs:
-            health["service_log_path"] = "service.jsonl"
-            log = "".join(json.dumps(row) + "\n" for row in inputs["logs"])
-            (directory / "service.jsonl").write_text(log, encoding="utf-8")
+            if "loki" in inputs:
+                config["loki"] = {
+                    "base_url": base, "tenant": LOKI_TENANT, "max_entries": inputs["loki"].get("max_entries", 500),
+                }
+            else:
+                health["service_log_path"] = "service.jsonl"
+                log = "".join(json.dumps(row) + "\n" for row in inputs["logs"])
+                (directory / "service.jsonl").write_text(log, encoding="utf-8")
             start, end = inputs["window"]
             options.extend(("--incident-start", start, "--incident-end", end))
+            if "jaeger" in inputs:
+                config["jaeger"] = {"base_url": base}
+                options.append("--follow-traces")
         else:
             options.extend(("--workflow", "http_health"))
     (directory / "target.json").write_text(json.dumps(config), encoding="utf-8")
@@ -210,17 +245,23 @@ def field_value(report: object, path: str) -> object:
     return report
 
 
+def collect_report(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
+    with TemporaryDirectory(prefix="opspilot-regression-") as temporary, fixture_server(case["inputs"]) as server:
+        directory = Path(temporary)
+        port = server.server_port
+        base = f"http://{HOST}:{port}"
+        args = build_diagnosis_args(case, base, directory)
+        diagnosed = cli(directory, port, *args)
+        saved = cli(directory, port, "report", diagnosed["task_id"])
+        if server.unexpected:
+            raise ValueError("; ".join(server.unexpected))
+    return diagnosed, saved, base
+
+
 def run_case(case: dict[str, Any]) -> dict[str, Any]:
     name = {"id": case["id"], "origin": case.get("origin")}
     try:
-        with TemporaryDirectory(prefix="opspilot-regression-") as temporary, fixture_server(case["inputs"]) as server:
-            directory = Path(temporary)
-            port = server.server_port
-            args = build_diagnosis_args(case, f"http://{HOST}:{port}", directory)
-            diagnosed = cli(directory, port, *args)
-            saved = cli(directory, port, "report", diagnosed["task_id"])
-            if server.unexpected:
-                raise ValueError("; ".join(server.unexpected))
+        diagnosed, saved, _ = collect_report(case)
         checks = [check("report_round_trip", True, saved == diagnosed), *compare("", case["expected"], saved)]
         checks.extend(check(path, ABSENT, field_value(saved, path)) for path in case.get("absent", ()))
     except (KeyError, OSError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
@@ -228,18 +269,23 @@ def run_case(case: dict[str, Any]) -> dict[str, Any]:
     return {**name, "passed": all(item["passed"] for item in checks), "checks": checks}
 
 
+def load_cases(path: Path) -> list[dict[str, Any]]:
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(cases, list) or not cases or any(
+        not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"] for case in cases
+    ):
+        raise ValueError("Cases must be a nonempty list of objects with string IDs.")
+    if len({case["id"] for case in cases}) != len(cases):
+        raise ValueError("Case IDs must be unique.")
+    return cases
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=Path, default=CASES, help="Use an alternate case file.")
     args = parser.parse_args(argv)
     try:
-        cases = json.loads(args.cases.read_text(encoding="utf-8"))
-        if not isinstance(cases, list) or not cases or any(
-            not isinstance(case, dict) or not isinstance(case.get("id"), str) or not case["id"] for case in cases
-        ):
-            raise ValueError("Cases must be a nonempty list of objects with string IDs.")
-        if len({case["id"] for case in cases}) != len(cases):
-            raise ValueError("Case IDs must be unique.")
+        cases = load_cases(args.cases)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

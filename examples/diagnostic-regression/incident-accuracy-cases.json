@@ -1,0 +1,546 @@
+[
+  {
+    "id": "healthy",
+    "origin": "simulation",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.02"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": []
+      }
+    },
+    "expected": {
+      "status": "no_failure_observed",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "no_anomaly_observed",
+        "stop_reason": "checks_complete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 0, "error_count": 0, "received_entries": 0, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+      },
+      "anomaly_sources": [],
+      "unavailable_sources": [],
+      "trace": null
+    }
+  },
+  {
+    "id": "active-fault",
+    "origin": "v2.1-loki-jaeger-and-simulated-metric",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 503,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.5"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "detected_level": "error",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067290000000000",
+                "{\"level\": \"ERROR\", \"trace_id\": \"eabbe583f2754b989f7ff507d5c60565\"}"
+              ]
+            ]
+          },
+          {
+            "stream": {
+              "detected_level": "info",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067200000000000",
+                "{\"level\": \"INFO\", \"trace_id\": null}"
+              ]
+            ]
+          }
+        ]
+      },
+      "jaeger": {"requested_id": "eabbe583f2754b989f7ff507d5c60565", "response": {"result": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "gateway"}}]}, "scopeSpans": [{"scope": {}, "spans": [{"traceId": "eabbe583f2754b989f7ff507d5c60565", "spanId": "87705603cbe44e31", "name": "GET /checkout", "kind": 2, "startTimeUnixNano": "1704067288000000000", "endTimeUnixNano": "1704067288100000000", "status": {"code": 2}}]}]}, {"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "orders"}}]}, "scopeSpans": [{"scope": {}, "spans": [{"traceId": "eabbe583f2754b989f7ff507d5c60565", "spanId": "730c17cbc30d4e9d", "parentSpanId": "87705603cbe44e31", "name": "GET /orders", "kind": 2, "startTimeUnixNano": "1704067288001000000", "endTimeUnixNano": "1704067288010000000", "status": {"code": 2}}]}]}]}}}
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "unhealthy",
+        "window_status": "anomaly_observed",
+        "stop_reason": "checks_complete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "unhealthy", "http_status": 503},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": true, "peak_value": 0.5, "sample_count": 1}
+      },
+      "anomaly_sources": [
+        "logs",
+        "metric:error_rate"
+      ],
+      "unavailable_sources": [],
+      "trace": {
+        "log_source": "logs",
+        "candidate": {
+          "trace_id": "eabbe583f2754b989f7ff507d5c60565",
+          "timestamp_unix_nano": "1704067290000000000",
+          "level": "ERROR"
+        },
+        "trace_id": "eabbe583f2754b989f7ff507d5c60565",
+        "coverage": "linked",
+        "gaps": [],
+        "lookup_trace_id": "eabbe583f2754b989f7ff507d5c60565",
+        "lookup_span_count": 2,
+        "spans": [
+          {
+            "trace_id": "eabbe583f2754b989f7ff507d5c60565",
+            "span_id": "730c17cbc30d4e9d",
+            "parent_span_id": "87705603cbe44e31",
+            "service": "orders",
+            "status": "error",
+            "operation": "GET /orders",
+            "kind": "server",
+            "start_time_unix_nano": 1704067288001000000,
+            "end_time_unix_nano": 1704067288010000000
+          },
+          {
+            "trace_id": "eabbe583f2754b989f7ff507d5c60565",
+            "span_id": "87705603cbe44e31",
+            "parent_span_id": null,
+            "service": "gateway",
+            "status": "error",
+            "operation": "GET /checkout",
+            "kind": "server",
+            "start_time_unix_nano": 1704067288000000000,
+            "end_time_unix_nano": 1704067288100000000
+          }
+        ],
+        "leaf_errors": [
+          "730c17cbc30d4e9d"
+        ],
+        "upstream_errors": [
+          "87705603cbe44e31"
+        ],
+        "references_valid": true
+      }
+    }
+  },
+  {
+    "id": "recovered-history",
+    "origin": "v2.1-loki-and-simulated-current-observations",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.5"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "detected_level": "error",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067290000000000",
+                "{\"level\": \"ERROR\", \"trace_id\": \"eabbe583f2754b989f7ff507d5c60565\"}"
+              ]
+            ]
+          },
+          {
+            "stream": {
+              "detected_level": "info",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067200000000000",
+                "{\"level\": \"INFO\", \"trace_id\": null}"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "anomaly_observed",
+        "stop_reason": "checks_complete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": true, "peak_value": 0.5, "sample_count": 1}
+      },
+      "anomaly_sources": [
+        "logs",
+        "metric:error_rate"
+      ],
+      "unavailable_sources": [],
+      "trace": null
+    }
+  },
+  {
+    "id": "metric-timeout",
+    "origin": "simulation",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": "query_timeout"
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067200000000000",
+                "{\"level\": \"INFO\"}"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "undetermined",
+        "stop_reason": "sources_incomplete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 1, "error_count": 0, "received_entries": 1, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
+        "metric:error_rate": {"outcome": "timeout", "reason": "query_timeout"}
+      },
+      "anomaly_sources": [],
+      "unavailable_sources": [
+        "metric:error_rate"
+      ],
+      "trace": null
+    }
+  },
+  {
+    "id": "truncated-logs",
+    "origin": "simulation",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.02"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067290000000000",
+                "{\"level\": \"INFO\"}"
+              ],
+              [
+                "1704067200000000000",
+                "{\"level\": \"ERROR\"}"
+              ]
+            ]
+          }
+        ],
+        "max_entries": 1
+      }
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "undetermined",
+        "stop_reason": "sources_incomplete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": false, "matched_entries": 1, "error_count": 0, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": true, "log_gaps": ["entry_limit"]},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+      },
+      "anomaly_sources": [],
+      "unavailable_sources": [
+        "logs"
+      ],
+      "trace": null
+    }
+  },
+  {
+    "id": "log-scope",
+    "origin": "simulation",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.02"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067290000000001",
+                "{\"level\": \"ERROR\"}"
+              ],
+              [
+                "1704067290000000000",
+                "{\"level\": \"INFO\"}"
+              ],
+              [
+                "1704067199999999999",
+                "{\"level\": \"ERROR\"}"
+              ]
+            ]
+          },
+          {
+            "stream": {
+              "service_name": "neighbor"
+            },
+            "values": [
+              [
+                "1704067290000000000",
+                "{\"level\": \"ERROR\"}"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "undetermined",
+        "stop_reason": "sources_incomplete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": false, "matched_entries": 1, "error_count": 0, "received_entries": 4, "out_of_scope_entries": 3, "invalid_entries": 0, "truncated": false, "log_gaps": ["out_of_scope_log_record"]},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+      },
+      "anomaly_sources": [],
+      "unavailable_sources": [
+        "logs"
+      ],
+      "trace": null
+    }
+  },
+  {
+    "id": "foreign-request",
+    "origin": "v2.1-loki-and-simulated-foreign-trace",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.02"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "detected_level": "error",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067290000000000",
+                "{\"level\": \"ERROR\", \"trace_id\": \"eabbe583f2754b989f7ff507d5c60565\"}"
+              ]
+            ]
+          },
+          {
+            "stream": {
+              "detected_level": "info",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067200000000000",
+                "{\"level\": \"INFO\", \"trace_id\": null}"
+              ]
+            ]
+          }
+        ]
+      },
+      "jaeger": {"requested_id": "eabbe583f2754b989f7ff507d5c60565", "response": {"result": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "gateway"}}]}, "scopeSpans": [{"scope": {}, "spans": [{"traceId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "spanId": "87705603cbe44e31", "name": "GET /checkout", "kind": 2, "startTimeUnixNano": "1704067288000000000", "endTimeUnixNano": "1704067288100000000", "status": {"code": 2}}]}]}, {"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "orders"}}]}, "scopeSpans": [{"scope": {}, "spans": [{"traceId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "spanId": "730c17cbc30d4e9d", "parentSpanId": "87705603cbe44e31", "name": "GET /orders", "kind": 2, "startTimeUnixNano": "1704067288001000000", "endTimeUnixNano": "1704067288010000000", "status": {"code": 2}}]}]}]}}}
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "anomaly_observed",
+        "stop_reason": "checks_complete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+      },
+      "anomaly_sources": [
+        "logs"
+      ],
+      "unavailable_sources": [],
+      "trace": {"log_source": "logs", "candidate": {"trace_id": "eabbe583f2754b989f7ff507d5c60565", "timestamp_unix_nano": "1704067290000000000", "level": "ERROR"}, "trace_id": "eabbe583f2754b989f7ff507d5c60565", "coverage": "unavailable", "gaps": ["foreign_trace_id", "invalid_response"], "lookup_trace_id": "eabbe583f2754b989f7ff507d5c60565", "lookup_span_count": 0, "spans": [], "leaf_errors": [], "upstream_errors": [], "references_valid": true}
+    }
+  },
+  {
+    "id": "source-disagreement",
+    "origin": "v2.1-loki-and-simulated-low-metric",
+    "question": "Investigate the checkout service during the selected window.",
+    "inputs": {
+      "service": "gateway",
+      "http_status": 200,
+      "window": [
+        "2024-01-01T00:00:00+00:00",
+        "2024-01-01T00:01:30+00:00"
+      ],
+      "metrics": {
+        "error_rate": [
+          [
+            0,
+            "0.02"
+          ]
+        ]
+      },
+      "loki": {
+        "streams": [
+          {
+            "stream": {
+              "detected_level": "error",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067290000000000",
+                "{\"level\": \"ERROR\", \"trace_id\": \"eabbe583f2754b989f7ff507d5c60565\"}"
+              ]
+            ]
+          },
+          {
+            "stream": {
+              "detected_level": "info",
+              "job": "loki-acceptance",
+              "service_name": "gateway"
+            },
+            "values": [
+              [
+                "1704067200000000000",
+                "{\"level\": \"INFO\", \"trace_id\": null}"
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    "expected": {
+      "status": "undetermined",
+      "incident": {
+        "current_health": "healthy",
+        "window_status": "anomaly_observed",
+        "stop_reason": "checks_complete"
+      },
+      "observations": {
+        "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
+        "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+      },
+      "anomaly_sources": [
+        "logs"
+      ],
+      "unavailable_sources": [],
+      "trace": null
+    }
+  }
+]
