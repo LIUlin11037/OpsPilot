@@ -36,7 +36,7 @@ def _timestamp(nanoseconds: int) -> str:
 
 
 def _parse_stamp(value: object) -> int:
-    if not isinstance(value, str) or not -1 < len(value) <= 20:
+    if not isinstance(value, str) or not 1 <= len(value) <= 20:
         raise ValueError
     digits = value.removeprefix("-")
     if not digits.isascii() or not digits.isdecimal() or len(digits) > 19:
@@ -86,14 +86,17 @@ def _select_traces(rows: list[_LogRow]) -> TraceLogSelection:
 def _stream_rows(streams: list, label: str, service: str) -> Iterator[tuple[str, object]]:
     for stream in streams:
         if not isinstance(stream, dict) or not isinstance(stream.get("values"), list):
-            yield "invalid", None
+            yield "malformed_stream", None
             continue
+        values = stream["values"]
         labels = stream.get("stream")
         if not isinstance(labels, dict) or not isinstance(labels.get(label), str):
-            yield "invalid", None
-            continue
-        scope = "scoped" if labels[label] == service else "out_of_scope"
-        for value in stream["values"]:
+            if not values:
+                yield "malformed_stream", None
+            scope = "invalid"
+        else:
+            scope = "scoped" if labels[label] == service else "out_of_scope"
+        for value in values:
             yield scope, value
 
 
@@ -109,13 +112,22 @@ def _parse_rows(
         raise ValueError
 
     rows: list[_LogRow] = []
-    invalid = out_of_scope = ordinal = 0
-    for ordinal, (scope, value) in enumerate(_stream_rows(data["result"], config.service_label, service), 1):
+    invalid = out_of_scope = ordinal = malformed = 0
+    for scope, value in _stream_rows(data["result"], config.service_label, service):
+        if scope == "malformed_stream":
+            malformed += 1
+            continue
+        ordinal += 1
+        if scope == "invalid":
+            invalid += 1
+            continue
         if scope == "out_of_scope":
             out_of_scope += 1
             continue
         try:
             if not isinstance(value, list) or len(value) not in (2, 3) or not isinstance(value[1], str):
+                raise ValueError
+            if len(value) == 3 and not isinstance(value[2], dict):
                 raise ValueError
             stamp = _parse_stamp(value[0])
             if not start <= stamp <= end:
@@ -136,7 +148,8 @@ def _parse_rows(
     truncated = ordinal > config.max_entries
     gaps = [
         name for name, present in (
-            ("entry_limit", truncated), ("invalid_log_record", invalid), ("out_of_scope_log_record", out_of_scope),
+            ("entry_limit", truncated), ("invalid_log_record", invalid), ("invalid_log_stream", malformed),
+            ("out_of_scope_log_record", out_of_scope),
             ("backend_warnings", payload.get("warnings")),
         ) if present
     ]
@@ -145,6 +158,8 @@ def _parse_rows(
         error_count=len(errors), invalid_entries=invalid, out_of_scope_entries=out_of_scope, truncated=truncated,
         log_gaps=gaps,
     )
+    if malformed:
+        result["malformed_streams"] = malformed
     if include_trace_candidates:
         result["trace_candidates"] = _select_traces(errors)
 

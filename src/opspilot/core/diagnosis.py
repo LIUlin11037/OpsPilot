@@ -117,6 +117,7 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
     scope_complete: bool
     received_entries: int
     invalid_entries: int
+    malformed_streams: int
     out_of_scope_entries: int
     truncated: bool
     log_gaps: list[str]
@@ -214,6 +215,13 @@ class PlannedCheck(_PlannedCheckFields, total=False):
     max_response_bytes: int
     max_spans: int
     total_timeout_seconds: float
+    log_backend: Literal["loki"]
+    selector: str
+    tenant: str | None
+    window_start: str
+    window_end: str
+    max_entries: int
+    request_entry_limit: int
 
 
 class _SkippedCheckFields(TypedDict):
@@ -391,6 +399,8 @@ def _next_check_action(evidence: Evidence) -> NextCheckAction | None:
     if evidence["outcome"] == "missing":
         if evidence.get("reason") in ("access_denied", "authentication_failed", "credentials_unconfigured"):
             return "verify_read_access"
+        return "verify_source"
+    if evidence.get("scope_complete") is False:
         return "verify_source"
     if evidence.get("health") == "unhealthy":
         return "inspect_endpoint_logs"

@@ -15,6 +15,7 @@ WindowBounds = tuple[datetime, datetime]
 ObservationKey = tuple[Literal["log", "metric"], str]
 _METRIC_IDENTITY = ("source", "service", "expression", "unit", "step_seconds", "threshold")
 _LOG_IDENTITY = ("source", "service")
+_LOG_SOURCE_FIELDS = ("log_backend", "tenant", "service_label")
 
 
 class IndexedHealth(TypedDict):
@@ -180,6 +181,10 @@ def _observations(report: StoredReport, summary: IncidentDetails) -> dict[Observ
 def _covers_scope(item: Mapping[str, object], service: str, bounds: WindowBounds) -> bool:
     if item.get("service") != service or item.get("unscoped_entries", 0):
         return False
+    if item.get("log_backend") == "loki" and (
+        item.get("scope_complete") is not True or not item.get("service_label") or "tenant" not in item
+    ):
+        return False
     try:
         return _bounds(item) == bounds
     except (ValueError, OverflowError):
@@ -202,7 +207,8 @@ def _limitations(
         if not _covers_scope(evidence, service, bounds) or any(evidence.get(field) is None for field in fields):
             limitations.append(f"{side}_scope_incomplete")
     if before is not None and after is not None:
-        if any(before["evidence"].get(field) != after["evidence"].get(field) for field in fields):
+        identity = fields + _LOG_SOURCE_FIELDS if key[0] == "log" else fields
+        if any(before["evidence"].get(field) != after["evidence"].get(field) for field in identity):
             limitations.append("different_configuration")
         if key[0] == "log" and before_bounds[1] - before_bounds[0] != after_bounds[1] - after_bounds[0]:
             limitations.append("different_window_length")

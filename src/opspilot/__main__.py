@@ -24,6 +24,7 @@ from opspilot.adapters.voting_snapshot import VotingSnapshotAdapter, parse_voter
 from opspilot.connectors.http_health import HttpHealthConnector
 from opspilot.connectors.jaeger import JaegerConnector
 from opspilot.connectors.jsonl_service_log import JsonlServiceLogConnector
+from opspilot.connectors.loki import LokiConnector
 from opspilot.connectors.model_routing import model_from_environment
 from opspilot.connectors.mysql import MySQLConnector, MySQLHealthConnector, mysql_health_endpoint
 from opspilot.connectors.prometheus import PrometheusConnector
@@ -65,6 +66,7 @@ from opspilot.investigation_store import (
     IncidentRequest, InvestigationBusyError, InvestigationRequest, TaskJournal, TaskRequest, create_task, load_task, lock_task,
 )
 from opspilot.jaeger_config import MAX_RESPONSE_BYTES, MAX_SPANS, JaegerConfig, parse_jaeger_config
+from opspilot.loki_config import LOKI_MAX_RESPONSE_BYTES, parse_loki_config
 from opspilot.prometheus_config import MetricQuery, PrometheusConfig, parse_prometheus_config
 from opspilot.report_comparison import (
     compare_health_reports, compare_queue_reports, compare_trace_reports, compare_voting_reports,
@@ -352,22 +354,16 @@ def _historical_metric(connector: PrometheusConnector, query: MetricQuery, windo
 
 
 def _run_incident_window(
-    question: str, service: HttpHealthConnector, log_path: Path, metrics: PrometheusConfig, window: IncidentWindow,
+    question: str, service: HttpHealthConnector, log_read: WindowRead, metrics: PrometheusConfig, window: IncidentWindow,
     followup: JaegerConfig | None, *, journal: TaskJournal,
 ) -> DiagnosisReport:
-    log = JsonlServiceLogConnector(log_path)
-    log_source = log_path.as_uri()
     connector = PrometheusConnector(metrics, os.getenv("OPSPILOT_PROMETHEUS_TOKEN"))
     reads = (
         WindowRead("inspect_service_health", service.endpoint,
                    lambda _: {**read_health(service), "tool": "inspect_service_health"},
                    lambda reason: {**unavailable_read("inspect_service_health", service.endpoint, reason), "health": "unknown"},
                    service.timeout_seconds),
-        WindowRead("inspect_service_log", log_source, lambda _: {
-            **log.inspect_window(window, metrics.service, include_trace_candidates=followup is not None),
-            "tool": "inspect_service_log",
-        }, lambda reason: {**unavailable_read("inspect_service_log", log_source, reason), "service": metrics.service,
-                           "window_start": window.start.isoformat(), "window_end": window.end.isoformat()}, 0.0),
+        log_read,
         *(_historical_metric(connector, query, window) for query in metrics.queries),
     )
     trace_tool = None
@@ -562,8 +558,10 @@ def _prepare_incident_window(
         raise ValueError("An incident window selects its own HTTP, log and metric checks.")
     target = load_target_config(args.config)
     health, metrics = target.health, target.prometheus
-    if health is None or health.service_log_path is None or metrics is None:
-        raise ValueError("An incident window requires health.service_log_path and a prometheus section in --config.")
+    if health is None or metrics is None:
+        raise ValueError("An incident window requires health and prometheus sections in --config.")
+    if (health.service_log_path is None) == (target.loki is None):
+        raise ValueError("An incident window requires exactly one log source: health.service_log_path or loki.")
     followup = target.jaeger if args.follow_traces else None
     if args.follow_traces and followup is None:
         raise ValueError("--follow-traces requires a jaeger section in --config.")
@@ -574,20 +572,61 @@ def _prepare_incident_window(
     }
     request: IncidentRequest = {
         "kind": "incident_window", "service_url": health.service_url, "health_timeout_seconds": health.timeout_seconds,
-        "log_path": str(health.service_log_path.resolve()),
         "incident_start": window.start.isoformat(), "incident_end": window.end.isoformat(),
         "prometheus": prometheus, "jaeger": None if followup is None else asdict(followup),
     }
+    if health.service_log_path is not None:
+        request["log_path"] = str(health.service_log_path.resolve())
+    elif target.loki is not None:
+        request["loki"] = {key: value for key, value in asdict(target.loki).items() if value is not None}
     plan, _ = _incident_window_plan(question, request)
     return plan, partial(_start_investigation, args.db, request, plan)
+
+
+def _historical_log(
+    request: IncidentRequest, window: IncidentWindow, service: str, follow_traces: bool,
+) -> tuple[PlannedCheck, WindowRead]:
+    tool = "inspect_service_log"
+    if "loki" in request:
+        config = parse_loki_config(request["loki"])
+        source = config.endpoint
+        check: PlannedCheck = {
+            "tool": tool, "when": "always", "count": 1, "sources": [source], "service": service,
+            "log_backend": "loki", "selector": config.selector(service), "tenant": config.tenant,
+            "method": "GET", "timeout_seconds": config.timeout_seconds, "max_entries": config.max_entries,
+            "max_response_bytes": LOKI_MAX_RESPONSE_BYTES, "request_entry_limit": config.max_entries + 1,
+            "window_start": window.start.isoformat(), "window_end": window.end.isoformat(),
+        }
+
+        def observe(_: float) -> Evidence:
+            log = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))
+            return {**log.inspect_window(window, service, include_trace_candidates=follow_traces), "tool": tool}
+
+        def unavailable(reason: str) -> Evidence:
+            return {**LokiConnector(config).unavailable(window, service, reason), "tool": tool}
+
+        return check, WindowRead(tool, source, observe, unavailable, config.timeout_seconds)
+
+    path = Path(request["log_path"])
+    source = path.as_uri()
+    return (
+        {"tool": tool, "when": "always", "count": 1, "sources": [source], "service": service},
+        WindowRead(tool, source, lambda _: {
+            **JsonlServiceLogConnector(path).inspect_window(window, service, include_trace_candidates=follow_traces),
+            "tool": tool,
+        }, lambda reason: {
+            **unavailable_read(tool, source, reason), "service": service,
+            "window_start": window.start.isoformat(), "window_end": window.end.isoformat(),
+        }, 0.0),
+    )
 
 
 def _incident_window_plan(question: str, request: IncidentRequest) -> tuple[DiagnosisPlan, Callable[..., DiagnosisReport]]:
     window = parse_incident_window(request["incident_start"], request["incident_end"])
     service = _http_health_tool(request["service_url"], request["health_timeout_seconds"], "service_url")
-    log_path = Path(request["log_path"])
     metrics = parse_prometheus_config(request["prometheus"])
     followup = parse_jaeger_config(request["jaeger"]) if request["jaeger"] is not None else None
+    log_check, log_read = _historical_log(request, window, metrics.service, followup is not None)
     plan: DiagnosisPlan = {
         "question": question,
         "routing": {"workflow": "http_health", "matched_terms": [], "selected_by": "incident_window"},
@@ -597,10 +636,7 @@ def _incident_window_plan(question: str, request: IncidentRequest) -> tuple[Diag
         },
         "checks": [
             {"tool": "inspect_service_health", "when": "always", "count": 1, "sources": [service.endpoint]},
-            {
-                "tool": "inspect_service_log", "when": "always", "count": 1,
-                "sources": [log_path.as_uri()], "service": metrics.service,
-            },
+            log_check,
             _metric_plan_check(metrics, always=True, window=window),
         ],
     }
@@ -613,7 +649,7 @@ def _incident_window_plan(question: str, request: IncidentRequest) -> tuple[Diag
             "total_timeout_seconds": TRACE_FOLLOWUP_BUDGET_SECONDS,
             "max_response_bytes": MAX_RESPONSE_BYTES, "max_spans": MAX_SPANS,
         })
-    return plan, partial(_run_incident_window, question, service, log_path, metrics, window, followup)
+    return plan, partial(_run_incident_window, question, service, log_read, metrics, window, followup)
 
 
 def _prepare_request_trace(

@@ -83,6 +83,32 @@ def test_partial_rows_keep_only_valid_records_inside_scope(processing_service):
     assert [x["trace_id"] for x in read["trace_candidates"]["candidates"]] == [TRACE_B]
 
 
+def test_invalid_stream_label_keeps_real_row_counts_and_ordinals(processing_service):
+    body = _body(
+        {"stream": {"different_label": "api"}, "values": [_line(START)] * 3},
+        {"stream": {"app": "api"}, "values": None},
+        _stream("api", _line(END, "ERROR", TRACE_B)),
+    )
+    with processing_service(lambda _: (200, body)) as (url, _):
+        read = _connector(url, service_label="app", max_entries=3).inspect_window(
+            WINDOW, "api", include_trace_candidates=True,
+        )
+    assert (read["received_entries"], read["invalid_entries"], read["matched_entries"]) == (4, 3, 1)
+    assert read["malformed_streams"] == 1
+    assert read["scope_complete"] is False and read["truncated"] is True
+    assert read["trace_candidates"]["candidates"][0]["loki_row"] == 4
+
+
+def test_loki_values_validate_optional_structured_metadata(processing_service):
+    body = _body(_stream(
+        "api", [*_line(START), False], [*_line(END, "ERROR", TRACE_B), {"fixture": "example"}],
+    ))
+    with processing_service(lambda _: (200, body)) as (url, _):
+        read = _connector(url, service_label="app").inspect_window(WINDOW, "api")
+    assert (read["matched_entries"], read["invalid_entries"], read["error_count"]) == (1, 1, 1)
+    assert read["scope_complete"] is False
+
+
 def test_entry_limit_keeps_newest_and_marks_incomplete(processing_service):
     body = _body(_stream("api", _line(START, "ERROR", TRACE_A), _line(END)))
     with processing_service(lambda _: (200, body)) as (url, _):

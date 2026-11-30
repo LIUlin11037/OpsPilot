@@ -6,6 +6,7 @@ from pathlib import Path
 from opspilot.config_file import parse_timeout_seconds, read_config_object
 from opspilot.health_config import HealthConfig, parse_health_config
 from opspilot.jaeger_config import JaegerConfig, parse_jaeger_config
+from opspilot.loki_config import LokiConfig, parse_loki_config
 from opspilot.prometheus_config import PrometheusConfig, parse_prometheus_config
 
 
@@ -37,6 +38,7 @@ class TargetConfig:
     order: OrderTargetConfig | None = None
     prometheus: PrometheusConfig | None = None
     jaeger: JaegerConfig | None = None
+    loki: LokiConfig | None = None
 
 
 def _rabbitmq_string(data: dict[str, object], field: str, default: str = "") -> str:
@@ -110,7 +112,7 @@ def _parse_order(data: object, config_dir: Path) -> OrderTargetConfig:
 
 def load_target_config(path: Path) -> TargetConfig:
     data = read_config_object(path, "Target")
-    unsupported = data.keys() - {"health", "rabbitmq", "hirehub", "voting", "order", "prometheus", "jaeger"}
+    unsupported = data.keys() - {"health", "rabbitmq", "hirehub", "voting", "order", "prometheus", "jaeger", "loki"}
     if unsupported:
         names = ", ".join(repr(name) for name in sorted(unsupported))
         raise ValueError(f"Target configuration contains unsupported fields: {names}.")
@@ -122,6 +124,8 @@ def load_target_config(path: Path) -> TargetConfig:
         raise ValueError("health must be a JSON object.")
     if "prometheus" in data and health is None:
         raise ValueError("prometheus requires a health section.")
+    if "loki" in data and "prometheus" not in data:
+        raise ValueError("loki requires a prometheus section to identify the incident service.")
     if "rabbitmq" in data and not isinstance(rabbitmq, dict):
         raise ValueError("rabbitmq must be a JSON object.")
     config_dir = path.absolute().parent
@@ -133,4 +137,5 @@ def load_target_config(path: Path) -> TargetConfig:
         order=_parse_order(data["order"], config_dir) if "order" in data else None,
         prometheus=parse_prometheus_config(data["prometheus"]) if "prometheus" in data else None,
         jaeger=parse_jaeger_config(data["jaeger"]) if "jaeger" in data else None,
+        loki=parse_loki_config(data["loki"]) if "loki" in data else None,
     )

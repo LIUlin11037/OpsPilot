@@ -29,15 +29,19 @@ class InvestigationRequest(TypedDict):
     message_id: str | None
 
 
-class IncidentRequest(TypedDict):
+class _IncidentScope(TypedDict):
     kind: Literal["incident_window"]
     service_url: str
     health_timeout_seconds: float
-    log_path: str
     incident_start: str
     incident_end: str
     prometheus: dict[str, object]
     jaeger: dict[str, object] | None
+
+
+class IncidentRequest(_IncidentScope, total=False):
+    log_path: str
+    loki: dict[str, object]
 
 
 TaskRequest = InvestigationRequest | IncidentRequest

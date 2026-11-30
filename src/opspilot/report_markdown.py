@@ -102,6 +102,15 @@ _EVIDENCE_FIELDS = {
     "evaluation_start": "First metric evaluation time",
     "matched_entries": "Matched service log entries",
     "unscoped_entries": "Log entries without service attribution",
+    "log_backend": "Log backend",
+    "service_label": "Service label",
+    "scope_complete": "Complete log coverage",
+    "received_entries": "Received log entries",
+    "invalid_entries": "Invalid log entries",
+    "malformed_streams": "Malformed log streams",
+    "out_of_scope_entries": "Out-of-scope log entries",
+    "truncated": "Log entries truncated",
+    "log_gaps": "Log coverage gaps",
     "query_name": "Query",
     "service": "Service",
     "unit": "Unit",
@@ -153,9 +162,14 @@ def _value(value: object) -> str:
 
 
 def _evidence_details(item: Mapping[str, object]) -> str:
-    return ", ".join(
+    details = ", ".join(
         f"{label} {_value(item[key])}" for key, label in _EVIDENCE_FIELDS.items() if key in item
     )
+    if item.get("tenant") is not None:
+        details += f", Loki tenant {_value(item['tenant'])}"
+    if item.get("scope_complete") is False and "matched_entries" in item:
+        details += ", partial log counts"
+    return details
 
 
 def _comparison_observation(
@@ -360,8 +374,9 @@ def _comparison_trace_lines(side: IncidentObservation) -> list[str]:
         f"- **Stop reason** {_value(traces['stop_reason'])}",
     ]
     if traces["entries"]:
+        location = "Loki result row" if "loki_row" in traces["entries"][0]["candidate"] else "Log line"
         lines += [
-            "", "| Trace ID | Log line | Lookup index | Span indexes | Coverage or skip | Gaps |",
+            "", f"| Trace ID | {location} | Lookup index | Span indexes | Coverage or skip | Gaps |",
             "| --- | ---: | ---: | --- | --- | --- |",
         ]
     for entry in traces["entries"]:
@@ -372,7 +387,7 @@ def _comparison_trace_lines(side: IncidentObservation) -> list[str]:
         if entry["lookup_reason"] and entry["lookup_reason"] not in gaps:
             gaps.append(entry["lookup_reason"])
         lines.append(
-            f"| {_value(candidate['trace_id'])} | {candidate['line_number']} | "
+            f"| {_value(candidate['trace_id'])} | {_value(candidate.get('loki_row', candidate.get('line_number')))} | "
             f"{_value(followup.get('lookup_evidence_index'))} | "
             f"{_value(trace['span_evidence_indexes'] if trace else [])} | {_value(result)} | {_value(gaps)} |"
         )
@@ -441,14 +456,16 @@ def _incident_trace_lines(details: IncidentTraceDetails, evidence: list[Evidence
         f"- **Distinct IDs beyond the limit** {selection['over_limit']}",
     ])
     if details["followups"]:
+        location = "Loki result row" if evidence[index].get("log_backend") == "loki" else "Log line"
         lines.extend([
-            "", "| Trace ID | Log line | Error time | Lookup index | Span indexes | Error indexes | Upstream error indexes | Coverage or skip | Gaps |",
+            "", f"| Trace ID | {location} | Error time | Lookup index | Span indexes | Error indexes | Upstream error indexes | Coverage or skip | Gaps |",
             "| --- | ---: | --- | ---: | --- | --- | --- | --- | --- |",
         ])
     for followup in details["followups"]:
         candidate = selection["candidates"][followup["candidate_index"]]
         trace = followup.get("trace")
-        prefix = f"| {_value(candidate['trace_id'])} | {candidate['line_number']} | {_value(candidate['timestamp'])} |"
+        row = candidate.get("loki_row", candidate.get("line_number"))
+        prefix = f"| {_value(candidate['trace_id'])} | {_value(row)} | {_value(candidate['timestamp'])} |"
         if trace is None:
             lines.append(f"{prefix} | | | | {_value(followup['skipped_reason'])} | |")
             continue
