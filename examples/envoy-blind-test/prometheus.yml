@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 2s
+
+scrape_configs:
+  - job_name: envoy-front-proxy
+    metrics_path: /stats/prometheus
+    static_configs:
+      - targets: ["gateway:9901"]
+    metric_relabel_configs:
+      - source_labels: [__name__, envoy_http_conn_manager_prefix]
+        regex: "envoy_http_downstream_rq_xx;target"
+        action: keep
+      - source_labels: [envoy_response_code_class]
+        regex: "([1-5])"
+        replacement: "${1}00"
+        target_label: status

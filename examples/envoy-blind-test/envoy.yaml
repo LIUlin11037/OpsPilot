@@ -1,0 +1,125 @@
+node:
+  id: opspilot-v23
+  cluster: envoy-front-proxy
+
+admin:
+  address:
+    socket_address: {address: 0.0.0.0, port_value: 9901}
+  allow_paths:
+    - exact: /stats/prometheus
+
+static_resources:
+  listeners:
+    - name: target
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 10000}
+      traffic_direction: INBOUND
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: target
+                tracing: &tracing
+                  random_sampling: {value: 100}
+                  spawn_upstream_span: true
+                  provider:
+                    name: envoy.tracers.opentelemetry
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.config.trace.v3.OpenTelemetryConfig
+                      grpc_service:
+                        envoy_grpc: {cluster_name: telemetry}
+                        timeout: 1s
+                      service_name: envoy-front-proxy
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          timestamp: "%START_TIME(%s.%9f)%"
+                          service: envoy-front-proxy
+                          request_id: "%REQ(X-BLIND-REQUEST)%"
+                          trace_id: "%TRACE_ID%"
+                          status: "%RESPONSE_CODE%"
+                          flags: "%RESPONSE_FLAGS%"
+                route_config:
+                  name: target
+                  virtual_hosts:
+                    - name: target
+                      domains: ["*"]
+                      routes:
+                        - match: {path: /trace/1}
+                          route: {cluster: target-backend, timeout: 0.700s}
+                http_filters: &router
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+    - name: neighbor
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 10001}
+      traffic_direction: INBOUND
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: neighbor
+                tracing: *tracing
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          timestamp: "%START_TIME(%s.%9f)%"
+                          service: envoy-neighbor
+                          request_id: "%REQ(X-BLIND-REQUEST)%"
+                          trace_id: "%TRACE_ID%"
+                          status: "%RESPONSE_CODE%"
+                          flags: "%RESPONSE_FLAGS%"
+                route_config:
+                  name: neighbor
+                  virtual_hosts:
+                    - name: neighbor
+                      domains: ["*"]
+                      routes:
+                        - match: {path: /trace/2}
+                          route: {cluster: neighbor-backend, timeout: 0.700s}
+                http_filters: *router
+  clusters:
+    - name: target-backend
+      type: STRICT_DNS
+      connect_timeout: 0.250s
+      load_assignment:
+        cluster_name: target-backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: service-1, port_value: 8080}
+    - name: neighbor-backend
+      type: STRICT_DNS
+      connect_timeout: 0.250s
+      load_assignment:
+        cluster_name: neighbor-backend
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: service-2, port_value: 8080}
+    - name: telemetry
+      type: STRICT_DNS
+      connect_timeout: 1s
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: telemetry
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: {address: jaeger, port_value: 4317}

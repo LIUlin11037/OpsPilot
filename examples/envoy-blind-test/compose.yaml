@@ -1,0 +1,35 @@
+services:
+  gateway:
+    image: envoyproxy/envoy:v1.39.6
+    command: ["-c", "/etc/envoy/blind.yaml", "--concurrency", "1"]
+    volumes:
+      - ./envoy.yaml:/etc/envoy/blind.yaml:ro
+    ports:
+      - "127.0.0.1::10000"
+      - "127.0.0.1::10001"
+  service-1:
+    build:
+      context: ${OPSPILOT_ENVOY_EXAMPLES:?Set the path to the pinned Envoy examples checkout}/shared/python
+      target: aiohttp-tracing-service
+    image: opspilot-v23-envoy-sandbox-backend:113d63c
+    environment:
+      SERVICE_NAME: "1"
+  service-2:
+    image: opspilot-v23-envoy-sandbox-backend:113d63c
+    environment:
+      SERVICE_NAME: "2"
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1::9090"
+  loki:
+    image: grafana/loki:3.6.7
+    command: ["-config.file=/etc/loki/local-config.yaml", "-auth.enabled=true", "-reporting.enabled=false"]
+    ports:
+      - "127.0.0.1::3100"
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1::16686"
