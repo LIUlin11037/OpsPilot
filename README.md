@@ -240,6 +240,8 @@ JSON 报告包含任务 ID、用户提交的问题、诊断状态和结论。每
 
 新报告的 `next_checks` 给出供人工执行的只读核查建议。每项用从 0 开始的 `evidence_index` 指向触发建议的 `evidence` 项。权限不足时建议核对只读账号的访问范围，超时或分支查询零行时建议重新采样。Markdown 报告会列出建议对应的检查点。
 
+历史故障报告优先列出最多三条核查建议，并显示关联证据、时间范围和预期观测。 [Envoy 回放与核查示例](docs/v2.4-incident-next-checks.md)
+
 ## 回看诊断报告
 
 `diagnose` 会先把报告保存到当前目录下的 `.opspilot/reports.sqlite3`，然后输出包含 `task_id` 的 JSON。
