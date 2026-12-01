@@ -585,7 +585,7 @@ def render_markdown(report: StoredReport) -> str:
 
     if report.get("next_checks"):
         lines.extend(["", "## Suggested read-only checks", ""])
-        for check in report["next_checks"]:
+        for number, check in enumerate(report["next_checks"], start=1):
             item = report["evidence"][check["evidence_index"]]
             tool = item["tool"]
             if tool == "inspect_service_health":
@@ -596,7 +596,23 @@ def render_markdown(report: StoredReport) -> str:
                 label = f"Consumer endpoint {item['source']}"
             else:
                 label = item.get("checkpoint", tool)
-            lines.append(f"- **{_value(label)}** {_value(check['description'])}")
+            scope = check.get("scope")
+            if scope is None:
+                lines.append(f"- **{_value(label)}** {_value(check['description'])}")
+                continue
+            lines.append(f"{number}. **{_value(label)}** {_value(check['description'])}")
+            lines.append(f"   - **Evidence indexes** {_value(check.get('evidence_indexes', [check['evidence_index']]))}")
+            if tool != "inspect_service_health":
+                lines.append(f"   - **Source** {_value(item['source'])}")
+            lines.append(f"   - **Service** {_value(scope['service'])}")
+            if "observed_at" in scope:
+                lines.append(f"   - **Observed at** {_value(scope['observed_at'])}")
+            elif "window_start" in scope and "window_end" in scope:
+                lines.append(f"   - **Historical window** {_value(scope['window_start'])} to {_value(scope['window_end'])}")
+            if "trace_id" in scope:
+                lines.append(f"   - **Trace ID** {_value(scope['trace_id'])}")
+            if "expected_observation" in check:
+                lines.append(f"   - **Expected observation** {_value(check['expected_observation'])}")
 
     lines.extend(["", "## Evidence", ""])
     if report["evidence"]:

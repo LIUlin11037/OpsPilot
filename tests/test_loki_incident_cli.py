@@ -74,9 +74,12 @@ def test_loki_preview_resume_recheck_and_read_back(tmp_path, processing_service,
         report = output(run(tmp_path, "resume", task_id))
         assert report["task_id"] == task_id and report["evidence"][1] == first_log
         assert report["incident_traces"]["followups"][0]["trace"]["trace_id"] == A
+        check = report["next_checks"][-1]
+        assert check["action"] == "inspect_historical_anomaly" and check["scope"]["trace_id"] == A
         assert [urlsplit(path).path for path in requests].count(_LOGS) == 1
         recheck = output(run(tmp_path, "recheck", task_id))
         assert recheck["previous_task_id"] == task_id and recheck["task_id"] != task_id
+        assert recheck["next_checks"][-1] == check
         assert [urlsplit(path).path for path in requests].count(_LOGS) == 2
 
     assert output(run(tmp_path, "report", task_id)) == report

@@ -300,13 +300,35 @@ NextCheckAction = Literal[
     "inspect_endpoint_logs",
     "inspect_consumer_health",
     "inspect_processing_logs",
+    "verify_upstream_availability",
+    "verify_upstream_timeout",
+    "verify_log_coverage",
+    "review_trace_gap",
+    "inspect_historical_anomaly",
 ]
 
 
-class NextCheck(TypedDict):
+class _NextCheckFields(TypedDict):
     action: NextCheckAction
     evidence_index: int
     description: str
+
+
+class _CheckScopeFields(TypedDict):
+    service: str
+
+
+class NextCheckScope(_CheckScopeFields, total=False):
+    observed_at: str
+    window_start: str
+    window_end: str
+    trace_id: str
+
+
+class NextCheck(_NextCheckFields, total=False):
+    evidence_indexes: list[int]
+    scope: NextCheckScope
+    expected_observation: str
 
 
 DiagnosisWorkflow = Literal["http_health", "queue", "target_trace", "investigation", "request_trace"]

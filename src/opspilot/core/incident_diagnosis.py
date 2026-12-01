@@ -11,6 +11,7 @@ from opspilot.core.diagnosis import (
     DiagnosisReport, Evidence, ToolName, measure_tool_call, suggest_next_checks, tool_call_from_evidence,
 )
 from opspilot.core.incident_report import summarize_incident
+from opspilot.core.incident_next_checks import suggest_incident_checks
 from opspilot.core.incident_traces import IncidentTraceTool, attach_incident_traces
 from opspilot.core.incident_window import IncidentWindow
 from opspilot.core.investigation import IncidentJournal
@@ -90,4 +91,6 @@ def run_incident_diagnosis(
         )})
         graph.add_edge("collect_window", "follow_traces")
         graph.add_edge("follow_traces", END)
-    return graph.compile().invoke({})["report"]
+    report = graph.compile().invoke({})["report"]
+    report["next_checks"] = suggest_incident_checks(report)
+    return report

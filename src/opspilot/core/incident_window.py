@@ -1,9 +1,24 @@
 """A bounded interval shared by historical diagnostic observations."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 METRIC_RATE_SECONDS = 60
+_SUBMICROSECOND = re.compile(r"[.,]([0-9]{6})([0-9]+)(?=Z$|[+-])")
+
+
+def timestamp_parts(value: str) -> tuple[datetime, str]:
+    """Normalize an ISO timestamp and retain fractional digits below a microsecond."""
+    fraction = _SUBMICROSECOND.search(value)
+    remainder = ""
+    if fraction is not None:
+        remainder = fraction[2].rstrip("0")
+        value = value[:fraction.end(1)] + value[fraction.end(2):]
+    stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    if stamp.utcoffset() is None:
+        raise ValueError("Expected a timestamp with a time zone.")
+    return stamp.astimezone(timezone.utc), remainder
 
 
 @dataclass(frozen=True)
