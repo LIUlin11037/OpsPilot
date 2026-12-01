@@ -294,6 +294,8 @@ HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p9
 
 已有集中日志的服务可以配置 Loki 查询指定历史窗口，并将同一份证据用于追踪、恢复和离线对比。 [Loki 接入指南与验收](docs/v2.1-loki-incident-logs.md)
 
+Envoy 隔离盲测使用真实请求，对照上游停止和响应超时，并在环境关闭后复核报告。 [Envoy 盲测复现与验收](docs/v2.3-envoy-real-incident-blind-test.md)
+
 原版 Caddy 网关与上游已通过独立接入验收，关联了真实访问日志、Prometheus 指标和 Jaeger 追踪。 [接入指南](docs/first-caddy-onboarding.md) · [验收与复现](docs/v1.9-caddy-onboarding-acceptance.md)
 
 Traefik 隔离示例提供完整的首次配置、故障对照和历史复查步骤。[跨项目接入指南](docs/v1.3-independent-traefik.md)
