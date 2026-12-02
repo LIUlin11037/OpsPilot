@@ -8,6 +8,6 @@
 
 **Spec:** [v2.6 HAProxy onboarding design](../specs/2026-12-02-haproxy-independent-onboarding-design.md)
 
-- [ ] Verify a parser preserves HAProxy timestamps, status and termination state, filters by exact sample ID, and rejects ambiguous capture. Build the Compose fixture and capture healthy, refusal, timeout, application 503, and recovery windows.
-- [ ] Run the existing CLI against those windows. Check classifications, unknown records and sample locations against native HTTP and Loki response data. Freeze the first-use guide and handoff before independent execution. Run startup and pytest, then commit the experiment and guide.
-- [ ] Have a fresh Codex use only the handoff and read endpoints. Record elapsed time, task IDs, report comparisons and obstacles. Verify the independent evidence, clean up the isolated project, rerun startup and pytest, and commit the acceptance record.
+- [x] Verify a parser preserves HAProxy timestamps, status and termination state, filters by exact sample ID, and rejects ambiguous capture. Build the Compose fixture and capture healthy, refusal, timeout, application 503, and recovery windows.
+- [x] Run the existing CLI against those windows. Check classifications, unknown records and sample locations against native HTTP and Loki response data. Freeze the first-use guide and handoff before independent execution. Run startup and pytest, then commit the experiment and guide.
+- [x] Have a fresh Codex use only the handoff and read endpoints. Record elapsed time, task IDs, report comparisons and obstacles. Verify the independent evidence, clean up the isolated project, rerun startup and pytest, and commit the acceptance record.

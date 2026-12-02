@@ -8,9 +8,9 @@
 
 ```powershell
 Copy-Item target.example.json target.json
-$windows = Get-Content -Raw windows.json | ConvertFrom-Json
-$first = $windows.A
-python -m opspilot --db reports.sqlite3 diagnose-auto --config target.json --incident-start $first[0] --incident-end $first[1] --plan "Investigate the configured route in the selected window."
+$case = 'A'
+$start, $end = python -c "import json, sys; print(*json.load(open('windows.json', encoding='utf-8'))[sys.argv[1]], sep='\n')" $case
+python -m opspilot --db reports.sqlite3 diagnose-auto --config target.json --incident-start $start --incident-end $end --plan "Investigate the configured route in the selected window."
 ```
 
 预览应显示目标服务 `target`、已有的 Loki 查询、Prometheus 查询和字段映射。映射从 `status_code` 和 `termination_state` 读取原生值。这里的 `SC` 表示连接阶段被上游拒绝，`sH` 表示等待上游响应头超时。两种信号还须匹配配置中的状态码。 [HAProxy 终止状态手册](https://docs.haproxy.org/3.2/configuration.html#8.5)
@@ -18,12 +18,12 @@ python -m opspilot --db reports.sqlite3 diagnose-auto --config target.json --inc
 ## 执行并按任务 ID 回读
 
 ```powershell
-python -m opspilot --db reports.sqlite3 diagnose-auto --config target.json --incident-start $first[0] --incident-end $first[1] "Investigate the configured route in the selected window."
+python -m opspilot --db reports.sqlite3 diagnose-auto --config target.json --incident-start $start --incident-end $end "Investigate the configured route in the selected window."
 python -m opspilot --db reports.sqlite3 reports --limit 5
 python -m opspilot --db reports.sqlite3 report TASK_ID --format markdown
 ```
 
-把 `TASK_ID` 换成本次输出的任务 ID。从就绪的交接材料开始到读到第一份 Markdown 报告为止，记录实际耗时。用相同命令分别运行其他窗口。保持目标地址和服务不变，只换起止时间。
+把 `TASK_ID` 换成本次输出的任务 ID。从就绪的交接材料开始到读到第一份 Markdown 报告为止，记录实际耗时。把 `$case` 换成对应的窗口名称，重新读入起止时间后运行其余窗口。用 Python 读取 JSON 可保留带时区的时间字符串。
 
 ## 读报告和对比
 
