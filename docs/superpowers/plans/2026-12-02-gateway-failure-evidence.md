@@ -16,8 +16,8 @@ All target reads stay within the existing Loki query and its limits. The configu
 
 ## Tasks
 
-- [ ] Add connector tests for opt-in mapping, custom fields, limited safe observations, and pre-existing configurations. Validate `loki.gateway_signals` and collect bounded `GatewayLogEvent` records while processing already scoped rows. Show the mapping in the plan and preserve it in the saved request. Verify and commit these changes.
-- [ ] Add CLI tests for identical HTTP status with different markers, conflict, exact service and time, incomplete reads, persistence, and recheck. Add Core classification and Markdown presentation. Keep sampled evidence on the historical log entry and avoid exposing all checkpoint observations in finalized reports. Verify and commit these changes.
-- [ ] Extend the existing Envoy replay with explicitly opted-in gateway checks. Verify fault, recovery, healthy and missing-source cases and rerun the old replay and v2.2 accuracy cases. Document actual results and commit the acceptance artifacts.
+- [x] Add connector tests for opt-in mapping, custom fields, limited safe observations, and pre-existing configurations. Validate `loki.gateway_signals` and collect bounded `GatewayLogEvent` records while processing already scoped rows. Show the mapping in the plan and preserve it in the saved request. Verify and commit these changes.
+- [x] Add CLI tests for identical HTTP status with different markers, conflict, exact service and time, incomplete reads, persistence, and recheck. Add Core classification and Markdown presentation. Cite the historical log entry from the summary and limit samples in finalized reports. Verify and commit these changes.
+- [x] Extend the existing Envoy replay with explicitly opted-in gateway checks. Verify fault, recovery, healthy and missing-source cases and rerun the old replay and v2.2 accuracy cases. Document actual results and commit the acceptance artifacts.
 
 Before each commit run `python -m opspilot` and `python -m pytest`. Keep all commits local pending separate push authorization.

@@ -242,6 +242,8 @@ JSON 报告包含任务 ID、用户提交的问题、诊断状态和结论。每
 
 历史故障报告优先列出最多三条核查建议，并显示关联证据、时间范围和预期观测。 [Envoy 回放与核查示例](docs/v2.4-incident-next-checks.md)
 
+如果网关访问日志有明确的故障标记，可用 Loki 字段映射在历史报告中查看上游连接失败和等待超时的证据。 [网关字段配置与 Envoy 回放](docs/v2.5-gateway-failure-evidence.md)
+
 ## 回看诊断报告
 
 `diagnose` 会先把报告保存到当前目录下的 `.opspilot/reports.sqlite3`，然后输出包含 `task_id` 的 JSON。

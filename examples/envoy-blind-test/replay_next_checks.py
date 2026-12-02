@@ -22,6 +22,14 @@ EXPECTED_ACTIONS = {
     "G": ["verify_source"],
 }
 PROBE_ACTIONS = {"verify_upstream_availability": 503, "verify_upstream_timeout": 504}
+ENVOY_GATEWAY_SIGNALS = {
+    "status_field": "status",
+    "marker_field": "flags",
+    "markers": {
+        "UF": {"category": "upstream_connect_failure", "status": 503},
+        "UT": {"category": "upstream_timeout", "status": 504},
+    },
+}
 
 
 @contextmanager
@@ -122,7 +130,44 @@ def verify_checks(case, report, original):
             raise ValueError("A trace check cites evidence from a different request or source.")
 
 
-def replay(archive, directory):
+def verify_gateway_signals(case, report, log_bytes):
+    summary = report["gateway_failure_evidence"]
+    rows = [value for stream in json.loads(log_bytes)["data"]["result"] for value in stream["values"]]
+    expected = {"B": ("UF", 503), "C": ("UT", 504), "D": ("UF", 503), "E": ("UT", 504)}.get(case)
+    index = summary["evidence_index"]
+    log = report["evidence"][index]
+    if (
+        index not in report["incident"]["window_evidence_indexes"] or log["tool"] != "inspect_service_log"
+        or log["service"] != SERVICE or summary["coverage"] != "complete" or summary["unknown_count"] != 0
+    ):
+        raise ValueError(f"Gateway evidence has incorrect scope or coverage in {case}.")
+    if expected is None:
+        if summary["classifications"]:
+            raise ValueError(f"Unexpected gateway failure markers in {case}.")
+        return []
+    marker, status = expected
+    native = {}
+    for number, (timestamp_ns, body, *_) in enumerate(rows, start=1):
+        row = json.loads(body)
+        if (row["flags"], row["status"], row["service"]) == (marker, status, SERVICE):
+            native[number] = (timestamp_ns, row["trace_id"])
+    (classified,) = summary["classifications"]
+    category = ENVOY_GATEWAY_SIGNALS["markers"][marker]["category"]
+    if not native or classified["category"] != category or classified["count"] != len(native):
+        raise ValueError(f"Classification or count disagrees with native gateway rows in {case}.")
+    samples = classified["samples"]
+    if len(samples) != min(3, len(native)) or len({item["loki_row"] for item in samples}) != len(samples):
+        raise ValueError(f"Incorrect bounded log sample in {case}.")
+    for sample in samples:
+        if (
+            native.get(sample["loki_row"]) != (sample["timestamp_unix_nano"], sample.get("trace_id"))
+            or sample["status"] != status or sample["markers"] != [marker]
+        ):
+            raise ValueError(f"Invalid sample citation in {case}.")
+    return [{"category": category, "count": len(native)}]
+
+
+def replay(archive, directory, *, verify_gateway=False):
     control = archive / "control"
     old_diagnosis = archive / "diagnosis"
     original_tasks = read_json(control / "tasks.json")
@@ -155,9 +200,12 @@ def replay(archive, directory):
         loki = endpoints.enter_context(source(lambda _: (200, state["logs"])))
         metrics = endpoints.enter_context(source(lambda _: None if state["metrics"] is None else (200, state["metrics"])))
         jaeger = endpoints.enter_context(source(traced))
+        loki_config = {"base_url": loki, "tenant": TENANT}
+        if verify_gateway:
+            loki_config["gateway_signals"] = ENVOY_GATEWAY_SIGNALS
         write_json(directory / "target.json", {
             "health": {"service_url": probe},
-            "loki": {"base_url": loki, "tenant": TENANT},
+            "loki": loki_config,
             "prometheus": {"base_url": metrics, "service": SERVICE, "step_seconds": 5,
                            "queries": {"error_rate": {"metric": METRIC, "unit": "ratio", "threshold": RATE_LIMIT}}},
             "jaeger": {"base_url": jaeger},
@@ -189,6 +237,8 @@ def replay(archive, directory):
                 cli(directory, "report", task_id, "--format", "markdown"), encoding="utf-8",
             )
             results[case] = {"task_id": task_id, "actions": EXPECTED_ACTIONS[case]}
+            if verify_gateway:
+                results[case]["gateway_counts"] = verify_gateway_signals(case, report, state["logs"])
 
     for earlier, later in ("BD", "CE", "FG"):
         args = ("compare-incident", results[earlier]["task_id"], results[later]["task_id"])
@@ -204,10 +254,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--verify-gateway-signals", action="store_true", help="Verify v2.5 gateway log evidence.")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True)
-    print(json.dumps(replay(args.archive.resolve(), output), indent=2))
+    print(json.dumps(replay(args.archive.resolve(), output, verify_gateway=args.verify_gateway_signals), indent=2))
 
 
 if __name__ == "__main__":
