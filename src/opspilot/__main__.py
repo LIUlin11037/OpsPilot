@@ -64,6 +64,7 @@ from opspilot.downstream_log_check import resolve_downstream_log_scope, run_down
 from opspilot.handoff import export_reports, import_reports
 from opspilot.health_config import DEFAULT_HEALTH_TIMEOUT_SECONDS, HealthConfig, load_health_config
 from opspilot.incident_comparison import compare_incident_reports
+from opspilot.incident_review import build_incident_review
 from opspilot.investigation_store import (
     IncidentRequest, InvestigationBusyError, InvestigationRequest, TaskJournal, TaskRequest, create_task, load_task, lock_task,
 )
@@ -76,6 +77,7 @@ from opspilot.report_comparison import (
 from opspilot.report_markdown import (
     render_health_comparison_markdown,
     render_incident_comparison_markdown,
+    render_incident_review_markdown,
     render_markdown,
     render_queue_comparison_markdown,
     render_voting_comparison_markdown,
@@ -1103,6 +1105,9 @@ def main() -> None:
     report_command = commands.add_parser("report", help="Show a saved report.")
     report_command.add_argument("task_id", help="Task ID returned by diagnose.")
     report_command.add_argument("--format", choices=("json", "markdown"), default="json")
+    report_command.add_argument(
+        "--include-downstream-logs", action="store_true", help="Also show verified log checks linked to a historical incident.",
+    )
     downstream = commands.add_parser("check-downstream-logs", help="Read Loki logs for a confirmed downstream call.")
     downstream.add_argument("task_id", help="Original historical incident task ID.")
     downstream.add_argument("--evidence-index", type=int, required=True, help="Downstream span index in the original report.")
@@ -1360,6 +1365,17 @@ def main() -> None:
             )
         elif args.command == "report":
             stored_report = _require_report(args.db, args.task_id, parser)
+            if args.include_downstream_logs:
+                try:
+                    with _report_storage_errors(parser):
+                        review = build_incident_review(args.db, stored_report)
+                except ValueError as error:
+                    report_command.error(str(error))
+                if args.format == "markdown":
+                    sys.stdout.buffer.write(render_incident_review_markdown(review).encode("utf-8", "backslashreplace"))
+                else:
+                    print(json.dumps(review, indent=2))
+                return
         elif args.command == "diagnose-http":
             question = args.question.strip()
             if not question:

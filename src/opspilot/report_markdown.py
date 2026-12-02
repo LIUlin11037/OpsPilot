@@ -6,11 +6,12 @@ from collections.abc import Mapping
 from html import escape
 from typing import cast
 
-from opspilot.core.diagnosis import CheckCondition, Evidence, PlannedCheck, ServiceLogEvidence, ToolCall
+from opspilot.core.diagnosis import CheckCondition, Evidence, PlannedCheck, ServiceLogEvidence, ToolCall, TraceLogRecord
 from opspilot.core.gateway_evidence import GatewayFailureEvidence
 from opspilot.core.incident_window import timestamp_parts
 from opspilot.core.trace_evidence import IncidentTraceDetails, RequestTraceSummary
 from opspilot.incident_comparison import IncidentComparison, IncidentObservation, IndexedWindowEvidence
+from opspilot.incident_review import IncidentReview
 from opspilot.report_comparison import (
     EndpointChange,
     EndpointIssue,
@@ -612,6 +613,53 @@ def _gateway_failure_lines(gateway: GatewayFailureEvidence) -> list[str]:
     return lines
 
 
+def _append_trace_log_rows(lines: list[str], records: list[TraceLogRecord]) -> None:
+    if not records:
+        return
+    lines.extend(["", "| UTC time | Loki result row | Level | Error code |", "| --- | ---: | --- | --- |"])
+    for record in records:
+        if type(record["loki_row"]) is not int or record["loki_row"] < 1:
+            raise ValueError("Invalid Loki result row number.")
+        lines.append(
+            f"| {_value(record['timestamp'])} | {record['loki_row']} | {_value(record['level'])} | "
+            f"{_value(record.get('error_code'))} |"
+        )
+
+
+def render_incident_review_markdown(review: IncidentReview) -> str:
+    lines = ["", "## Downstream log checks", ""]
+    checks = review["downstream_log_checks"]
+    invalid = review["invalid_downstream_log_checks"]
+    if not checks:
+        lines.append("No valid downstream log checks." if invalid else "No downstream log checks saved.")
+    for check in checks:
+        lines.extend([
+            f"### Task {_value(check['task_id'])}", "",
+            f"- **Result** {_value(check['result'])}",
+            f"- **Downstream service** {_value(check['service'])}",
+            f"- **Trace ID** {_value(check['trace_id'])}",
+            f"- **Historical window** {_value(check['window_start'])} to {_value(check['window_end'])}",
+            f"- **Original caller and downstream evidence** {check['caller_evidence_index']}, {check['downstream_evidence_index']}",
+            f"- **Supplemental log evidence** {check['evidence_index']}",
+            f"- **Source** {_value(check['source'])}",
+            f"- **Service label** {_value(check['service_label'])}",
+            f"- **Observed at** {_value(check['observed_at'])}",
+        ])
+        if check["tenant"] is not None:
+            lines.append(f"- **Tenant** {_value(check['tenant'])}")
+        if check["reason"] is not None:
+            lines.append(f"- **Read reason** {_value(check['reason'])}")
+        if check["log_gaps"]:
+            lines.append(f"- **Coverage gaps** {_value(check['log_gaps'])}")
+        _append_trace_log_rows(lines, check["trace_log_records"])
+        lines.append("")
+    if invalid:
+        lines.append("Saved downstream log checks excluded because their evidence could not be verified.")
+        lines.append("")
+        lines.extend(f"- {_value(check['task_id'])}" for check in invalid)
+    return render_markdown(review["original"]) + "\n".join(lines).rstrip("\n") + "\n"
+
+
 def render_markdown(report: StoredReport) -> str:
     lines = [
         "# OpsPilot diagnosis report",
@@ -665,16 +713,7 @@ def render_markdown(report: StoredReport) -> str:
             f"- **Result** {_value(downstream_check['result'])}",
             f"- **Supplemental log evidence** {index}",
         ])
-        records = evidence.get("trace_log_records", [])
-        if records:
-            lines.extend(["", "| UTC time | Loki result row | Level | Error code |", "| --- | ---: | --- | --- |"])
-            for record in records:
-                if type(record["loki_row"]) is not int or record["loki_row"] < 1:
-                    raise ValueError("Invalid Loki result row number.")
-                lines.append(
-                    f"| {_value(record['timestamp'])} | {record['loki_row']} | {_value(record['level'])} | "
-                    f"{_value(record.get('error_code'))} |"
-                )
+        _append_trace_log_rows(lines, evidence.get("trace_log_records", []))
 
     planned_scope = report.get("planned_scope")
     if planned_scope:
