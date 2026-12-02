@@ -8,6 +8,6 @@
 
 **Spec:** [v2.8 cross-service design](../specs/2026-12-02-cross-service-failure-design.md)
 
-- [ ] Add failing tests for exact pairs, caller-side evidence, missing or ambiguous receivers, missing telemetry, unrelated IDs and parallel failures. Implement shared analysis, wire report references through both workflows and verify comparison references. Run startup and pytest before committing.
-- [ ] Add failing tests for both Markdown entry points. Render statuses, per-task evidence indexes and read-only investigation directions. Run startup and pytest before committing.
-- [ ] Replay the v1.6 and Envoy archives through the existing CLI, check readback, compatibility and missing receiver evidence, and document the results. Run startup and pytest before committing.
+- [x] Add failing tests for exact pairs, caller-side evidence, missing or ambiguous receivers, missing telemetry, unrelated IDs and parallel failures. Implement shared analysis, wire report references through both workflows and verify comparison references. Run startup and pytest before committing.
+- [x] Add failing tests for both Markdown entry points. Render statuses, per-task evidence indexes and read-only investigation directions. Run startup and pytest before committing.
+- [x] Replay the v1.6 and Envoy archives through the existing CLI, check readback, compatibility and missing receiver evidence, and document the results. Run startup and pytest before committing.
