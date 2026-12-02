@@ -292,6 +292,8 @@ HAProxy 隔离验收演示了如何用原生终止标记配置相同的诊断流
 
 历史报告确认下游服务记录错误后，可按原任务 ID 和证据编号预览并补查同一 Trace ID 的 Loki 日志，再按新任务 ID 回读结果。 [按需补查下游日志](docs/v2.9-on-demand-downstream-logs.md)
 
+用 `report ORIGINAL_TASK_ID --include-downstream-logs` 离线查看原历史调查及已保存的关联补查。 [故障证据统一回看](docs/v3.0-unified-incident-review.md)
+
 ## 只读查询 Prometheus 指标
 
 HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p95 延迟，恢复后可显式复查并按任务 ID 对比。[配置与隔离验收](docs/v1.1-prometheus.md)
