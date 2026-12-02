@@ -19,6 +19,8 @@ from opspilot.core.trace_evidence import (
 UnavailableOutcome = Literal["timeout", "missing"]
 ObservationOutcome = Literal["observed", UnavailableOutcome]
 SERVICE_LOG_ERROR_LEVELS = frozenset({"ERROR", "CRITICAL", "FATAL"})
+TRACE_LOG_LEVELS = SERVICE_LOG_ERROR_LEVELS | {"TRACE", "DEBUG", "INFO", "NOTICE", "WARN", "WARNING", "ALERT", "EMERGENCY", "UNKNOWN"}
+TRACE_LOG_ERROR_CODE_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}"
 ToolName = Literal[
     "inspect_queue", "inspect_consumer", "inspect_processing", "inspect_target_trace",
     "inspect_service_health", "inspect_dependency_health", "inspect_consumer_endpoint",
@@ -412,8 +414,11 @@ class DownstreamLogScope(TypedDict):
     window_end: str
 
 
+DownstreamLogResult = Literal["matched", "no_matches", "partial", "unavailable"]
+
+
 class DownstreamLogDetails(DownstreamLogScope):
-    result: Literal["matched", "no_matches", "partial", "unavailable"]
+    result: DownstreamLogResult
     evidence_index: int
 
 

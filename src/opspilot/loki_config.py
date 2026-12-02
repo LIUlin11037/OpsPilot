@@ -8,6 +8,7 @@ from opspilot.config_file import parse_timeout_seconds
 from opspilot.core.gateway_evidence import GATEWAY_FAILURE_CATEGORIES, GatewaySignals
 
 LOKI_MAX_RESPONSE_BYTES = 1024 * 1024
+LOKI_RANGE_PATH = "/loki/api/v1/query_range"
 _LABEL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TENANT = re.compile(r"[A-Za-z0-9!_.*'()-]{1,150}")
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
@@ -25,7 +26,7 @@ class LokiConfig:
 
     @property
     def endpoint(self) -> str:
-        return f"{self.base_url}/loki/api/v1/query_range"
+        return f"{self.base_url}{LOKI_RANGE_PATH}"
 
     def selector(self, service: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9_.:/-]{1,128}", service):

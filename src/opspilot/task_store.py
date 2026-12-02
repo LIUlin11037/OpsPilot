@@ -71,6 +71,23 @@ def load_report(database: Path, task_id: str) -> StoredReport | None:
     return {**report, "task_id": task_id}
 
 
+def load_linked_downstream_reports(database: Path, original_task_id: str) -> list[StoredReport]:
+    with closing(open_read_only(database)) as connection:
+        reports = []
+        # Older databases store report relationships in JSON payloads only.
+        for task_id, payload in connection.execute("SELECT task_id, payload FROM reports ORDER BY task_id"):
+            try:
+                report = json.loads(payload)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(report, dict):
+                continue
+            check = report.get("downstream_log_check")
+            if isinstance(check, dict) and check.get("original_task_id") == original_task_id:
+                reports.append({**report, "task_id": task_id})
+        return reports
+
+
 def list_reports(
     database: Path, *, limit: int, delivery_id: int | None = None,
     environment: str | None = None, service_url: str | None = None, queue_source: str | None = None,

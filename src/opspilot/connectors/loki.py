@@ -11,7 +11,9 @@ from time import monotonic
 from urllib.parse import quote, urlencode, urlsplit
 
 from opspilot.connectors.http_deadline import connect_before_deadline, interrupt_at_deadline, is_loopback, remaining_time
-from opspilot.core.diagnosis import SERVICE_LOG_ERROR_LEVELS, ServiceLogRead, TraceLogRecord
+from opspilot.core.diagnosis import (
+    SERVICE_LOG_ERROR_LEVELS, TRACE_LOG_ERROR_CODE_PATTERN, TRACE_LOG_LEVELS, ServiceLogRead, TraceLogRecord,
+)
 from opspilot.core.gateway_evidence import GatewayLogEvent, GatewaySignals
 from opspilot.core.incident_window import IncidentWindow
 from opspilot.core.trace_evidence import MAX_INCIDENT_TRACE_LOOKUPS, TraceLogSelection, normalize_trace_id
@@ -20,17 +22,15 @@ from opspilot.loki_config import LOKI_MAX_RESPONSE_BYTES, LokiConfig
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _NANOSECONDS = 1_000_000_000
 _HTTP_ERRORS = {401: "authentication_failed", 403: "access_denied", 408: "request_timeout", 504: "request_timeout"}
-_ERROR_CODE_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}"
-_ERROR_CODE = re.compile(_ERROR_CODE_PATTERN)
-_LEVELS = SERVICE_LOG_ERROR_LEVELS | {"TRACE", "DEBUG", "INFO", "NOTICE", "WARN", "WARNING", "ALERT", "EMERGENCY"}
+_ERROR_CODE = re.compile(TRACE_LOG_ERROR_CODE_PATTERN)
 _TRACE_LOG_PROJECTION = (
     '{{ $level := "" }}'
     '{{ if eq (printf "%T" .level) "string" }}'
     '{{ $level = upper (trim .level) }}'
-    '{{ if and $level (not (count "^(' + "|".join(sorted(_LEVELS)) + ')$" $level)) }}'
+    '{{ if and $level (not (count "^(' + "|".join(sorted(TRACE_LOG_LEVELS)) + ')$" $level)) }}'
     '{{ $level = "UNKNOWN" }}{{ end }}{{ end }}'
     '{{ $code := "" }}'
-    '{{ if and (eq (printf "%T" .error_code) "string") (count "^' + _ERROR_CODE_PATTERN + '$" .error_code) }}'
+    '{{ if and (eq (printf "%T" .error_code) "string") (count "^' + TRACE_LOG_ERROR_CODE_PATTERN + '$" .error_code) }}'
     '{{ $code = .error_code }}{{ end }}'
     '{"trace_id":{{ printf "%q" .trace_id }},"level":{{ printf "%q" $level }},"error_code":{{ printf "%q" $code }}}'
 )
@@ -76,7 +76,7 @@ class _LogRow:
 def _trace_record(row: _LogRow) -> TraceLogRecord:
     result: TraceLogRecord = {
         "timestamp": _timestamp(row.stamp), "loki_row": row.ordinal,
-        "level": row.level if row.level in _LEVELS else "UNKNOWN",
+        "level": row.level if row.level in TRACE_LOG_LEVELS else "UNKNOWN",
     }
     if row.error_code is not None:
         result["error_code"] = row.error_code

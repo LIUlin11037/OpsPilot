@@ -2,10 +2,9 @@
 
 from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Literal
 
 from opspilot.core.diagnosis import (
-    SERVICE_LOG_ERROR_LEVELS, DiagnosisReport, DownstreamLogScope, ServiceLogEvidence, ServiceLogRead,
+    SERVICE_LOG_ERROR_LEVELS, DiagnosisReport, DownstreamLogResult, DownstreamLogScope, ServiceLogEvidence, ServiceLogRead,
     measure_tool_call, tool_call_from_evidence,
 )
 from opspilot.core.incident_window import IncidentWindow, parse_incident_window, timestamp_parts
@@ -94,21 +93,29 @@ def resolve_downstream_log_scope(report: StoredReport, index: int) -> tuple[Down
     }, window
 
 
+def downstream_log_result(log: ServiceLogRead) -> DownstreamLogResult:
+    if log["outcome"] != "observed":
+        return "unavailable"
+    if not log["scope_complete"]:
+        return "partial"
+    return "matched" if log["trace_log_records"] else "no_matches"
+
+
+_RESULT_DESCRIPTIONS: dict[DownstreamLogResult, str] = {
+    "unavailable": "The downstream log read was unavailable.",
+    "partial": "The downstream log read provided partial coverage.",
+    "matched": "The downstream log read returned records for the exact Trace ID.",
+    "no_matches": "The downstream log query returned no matching records in this window.",
+}
+
+
 def run_downstream_log_check(scope: DownstreamLogScope, observe: Callable[[], ServiceLogRead]) -> DiagnosisReport:
     log, elapsed = measure_tool_call(observe)
     evidence: ServiceLogEvidence = {**log, "tool": "inspect_service_log"}
-    result: Literal["matched", "no_matches", "partial", "unavailable"]
-    if log["outcome"] != "observed":
-        result, description = "unavailable", "The downstream log read was unavailable."
-    elif not log["scope_complete"]:
-        result, description = "partial", "The downstream log read provided partial coverage."
-    elif log["trace_log_records"]:
-        result, description = "matched", "The downstream log read returned records for the exact Trace ID."
-    else:
-        result, description = "no_matches", "The downstream log query returned no matching records in this window."
+    result = downstream_log_result(log)
     return {
         "question": "Check logs for the confirmed downstream call.", "status": "undetermined",
-        "conclusion": description + " The underlying cause remains undetermined.",
+        "conclusion": _RESULT_DESCRIPTIONS[result] + " The underlying cause remains undetermined.",
         "processing_correlation": None, "evidence": [evidence],
         "tool_calls": [tool_call_from_evidence(evidence, elapsed)],
         "downstream_log_check": {**scope, "result": result, "evidence_index": 0},
