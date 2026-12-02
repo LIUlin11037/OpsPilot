@@ -8,8 +8,8 @@
 
 **Spec:** [v2.7 gateway comparison design](../specs/2026-12-02-gateway-failure-comparison-design.md)
 
-- [ ] Add failing tests for mixed and legacy reports, saved coverage, independent evidence indexes, and invalid log references and sample scope. Extend `compare_incident_reports` and verify before committing the JSON capability.
-- [ ] Add failing tests for the Markdown coverage and samples. Reuse labels from the single-report renderer, add the side-by-side view and verify that older comparisons retain their original rendering. Commit the display changes.
-- [ ] Use the HAProxy and Envoy SQLite archives through the real CLI. Check saved evidence, JSON and Markdown, previous report compatibility and ZIP handoff in a new database. Record the actual results and commit the acceptance materials.
+- [x] Add failing tests for mixed and legacy reports, saved coverage, independent evidence indexes, and invalid log references and sample scope. Extend `compare_incident_reports` and verify before committing the JSON capability.
+- [x] Add failing tests for the Markdown coverage and samples. Reuse labels from the single-report renderer, add the side-by-side view and verify that older comparisons retain their original rendering. Commit the display changes.
+- [x] Use the HAProxy and Envoy SQLite archives through the real CLI. Check saved evidence, JSON and Markdown, previous report compatibility and ZIP handoff in a new database. Record the actual results and commit the acceptance materials.
 
 Run application startup and default pytest before each local commit.

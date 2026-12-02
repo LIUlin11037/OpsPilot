@@ -296,6 +296,8 @@ HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p9
 
 用 `compare-incident BEFORE_ID AFTER_ID` 离线对比两个历史调查，分别核对当前端点、历史异常、同源证据与覆盖缺口。 [用法与隔离验收](docs/v1.8-incident-window-comparison.md)
 
+已保存的网关故障分类也可在同一份对比中并排查看，包含原报告的证据编号、未知记录数和覆盖范围。 [故障分类对比与离线交接](docs/v2.7-gateway-failure-comparison.md)
+
 历史调查默认保存执行进度。用 `task` 查看已保存证据，`resume` 续跑原任务，或用 `recheck` 按同一窗口重新取证。 [恢复用法与进程中断验收](docs/v2.0-incident-recovery.md)
 
 已有集中日志的服务可以配置 Loki 查询指定历史窗口，并将同一份证据用于追踪、恢复和离线对比。 [Loki 接入指南与验收](docs/v2.1-loki-incident-logs.md)
