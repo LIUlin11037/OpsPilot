@@ -8,6 +8,7 @@ from typing import cast
 
 from opspilot.core.diagnosis import CheckCondition, Evidence, PlannedCheck, ServiceLogEvidence, ToolCall
 from opspilot.core.gateway_evidence import GatewayFailureEvidence
+from opspilot.core.incident_window import timestamp_parts
 from opspilot.core.trace_evidence import IncidentTraceDetails
 from opspilot.incident_comparison import IncidentComparison, IncidentObservation, IndexedWindowEvidence
 from opspilot.report_comparison import (
@@ -84,6 +85,10 @@ _WINDOW_RELATIONS = {
     "overlap": "Overlapping historical windows",
     "after_window_later": "Follow-up window is later",
     "after_window_earlier": "Follow-up window is earlier",
+}
+_GATEWAY_FAILURE_LABELS = {
+    "upstream_connect_failure": "Upstream connection failure",
+    "upstream_timeout": "Upstream timeout",
 }
 _WINDOW_LIMITATIONS = {
     "before_missing": "Baseline observation absent",
@@ -395,6 +400,59 @@ def _comparison_trace_lines(side: IncidentObservation) -> list[str]:
     return lines
 
 
+def _gateway_comparison_summary(gateway: GatewayFailureEvidence | None) -> tuple[str, str, str, str]:
+    if gateway is None:
+        return "Not recorded", "—", "—", "—"
+    evidence = f"Evidence {gateway['evidence_index']}"
+    if gateway["coverage"] == "unavailable":
+        return "Log read unavailable", evidence, "Unavailable", "Unavailable"
+    complete = gateway["coverage"] == "complete"
+    coverage = "Complete log coverage" if complete else "Partial log coverage"
+    counts = ", ".join(
+        f"{_GATEWAY_FAILURE_LABELS[group['category']]} ({group['count']} "
+        f"{'record' if group['count'] == 1 else 'records'})"
+        for group in gateway["classifications"]
+    )
+    if not counts:
+        counts = "No matches in covered logs" if complete else "No matches in available logs"
+    return coverage, evidence, counts, str(gateway["unknown_count"])
+
+
+def _comparison_gateway_lines(before: IncidentObservation, after: IncidentObservation) -> list[str]:
+    baseline = before.get("gateway_failure_evidence")
+    followup = after.get("gateway_failure_evidence")
+    if baseline is None and followup is None:
+        return []
+    lines = [
+        "", "## Gateway failure evidence", "",
+        f"| Observation | Baseline {_value(before['task_id'])} | Follow-up {_value(after['task_id'])} |",
+        "| --- | --- | --- |",
+    ]
+    fields = ("Coverage", "Historical log reference", "Classifications", "Logs with unknown classification")
+    for label, left, right in zip(fields, _gateway_comparison_summary(baseline), _gateway_comparison_summary(followup)):
+        lines.append(f"| {label} | {left} | {right} |")
+    samples = []
+    for task, gateway in ((before["task_id"], baseline), (after["task_id"], followup)):
+        if gateway is None:
+            continue
+        for group in gateway["classifications"]:
+            label = _GATEWAY_FAILURE_LABELS[group["category"]]
+            for item in group["samples"]:
+                utc, remainder = timestamp_parts(item["timestamp"])
+                utc_time = utc.isoformat(timespec="microseconds").removesuffix("+00:00") + remainder.ljust(3, "0") + "+00:00"
+                samples.append(
+                    f"| {_value(task)} | {label} | {gateway['evidence_index']} | {item['loki_row']} | "
+                    f"{utc_time} | {item['status']} | {_value(item['markers'])} | "
+                    f"{_value(item.get('trace_id'))} |"
+                )
+    if samples:
+        lines.extend([
+            "", "| Task | Classification | Log evidence index | Loki result row | Sample UTC time | HTTP | Markers | Trace ID |",
+            "| --- | --- | ---: | ---: | --- | ---: | --- | --- |", *samples,
+        ])
+    return lines
+
+
 def render_incident_comparison_markdown(comparison: IncidentComparison) -> str:
     before, after = comparison["before"], comparison["after"]
     lines = [
@@ -431,6 +489,7 @@ def render_incident_comparison_markdown(comparison: IncidentComparison) -> str:
             f"| {_value(pair['name'])} | {_window_observation_text(pair['before'])} | "
             f"{_window_observation_text(pair['after'])} | {limitations or 'Comparable'} |"
         )
+    lines.extend(_comparison_gateway_lines(before, after))
     lines.extend(["", "## Request trace follow-ups"])
     lines.extend(_comparison_trace_lines(before))
     lines.extend(_comparison_trace_lines(after))
@@ -479,10 +538,6 @@ def _incident_trace_lines(details: IncidentTraceDetails, evidence: list[Evidence
 
 
 def _gateway_failure_lines(gateway: GatewayFailureEvidence) -> list[str]:
-    labels = {
-        "upstream_connect_failure": "Upstream connection failure",
-        "upstream_timeout": "Upstream timeout",
-    }
     lines = [
         "", "## Gateway failure evidence", "",
         f"- **Historical log evidence index** {gateway['evidence_index']}",
@@ -500,7 +555,7 @@ def _gateway_failure_lines(gateway: GatewayFailureEvidence) -> list[str]:
     for category in gateway["classifications"]:
         for item in category["samples"]:
             lines.append(
-                f"| {_value(labels.get(category['category'], category['category']))} | {category['count']} | "
+                f"| {_value(_GATEWAY_FAILURE_LABELS.get(category['category'], category['category']))} | {category['count']} | "
                 f"{_value(item['timestamp'])} | {item['loki_row']} | {item['status']} | "
                 f"{_value(item['markers'])} | {_value(item.get('trace_id'))} |"
             )
