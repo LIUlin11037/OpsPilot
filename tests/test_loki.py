@@ -78,6 +78,50 @@ def test_bounded_exact_get_and_nanosecond_order(processing_service, monkeypatch)
     assert "readonly-key" not in repr(read) and "private text" not in repr(read)
 
 
+def test_request_log_read_rechecks_exact_service_window_and_trace(processing_service):
+    def row(stamp, trace_id, code):
+        return [str(stamp), json.dumps({
+            "trace_id": trace_id, "level": "error", "error_code": code, "message": "private text", "status": 503,
+        })]
+
+    body = _body(
+        _stream("neighbor", row(END, TRACE_A, "FOREIGN_SERVICE")),
+        _stream("orders", row(END, TRACE_B, "FOREIGN_REQUEST"),
+                row(END + 1, TRACE_A, "OUTSIDE_WINDOW"), row(END, TRACE_A.upper(), "DB_TIMEOUT"),
+                row(START, TRACE_A, "private unstructured value")),
+    )
+    with processing_service(lambda _: (200, body)) as (url, requests):
+        read = _connector(url, service_label="app").inspect_window(WINDOW, "orders", trace_id=TRACE_A)
+    query = parse_qs(urlsplit(requests[0]).query)
+    assert len(requests) == 1
+    assert query["query"][0].startswith('{app="orders"} | line_format `{{ with fromJson (__line__) }}')
+    assert query["query"][0].endswith('| __error__="" |= `{"trace_id":` | keep app')
+    assert TRACE_A in query["query"][0] and query["end"] == [str(END + 1)]
+    assert read["scope_complete"] is False and read["matched_entries"] == 2
+    assert read["trace_log_records"] == [
+        {"timestamp": "2000-01-01T00:02:00.000000000+00:00", "loki_row": 4, "level": "ERROR", "error_code": "DB_TIMEOUT"},
+        {"timestamp": "2000-01-01T00:00:00.000000000+00:00", "loki_row": 5, "level": "ERROR"},
+    ]
+    assert "private" not in repr(read) and "FOREIGN" not in repr(read)
+
+
+def test_request_log_read_uses_the_row_limit_and_legacy_id(processing_service):
+    body = _body(_stream("orders", _line(START, "INFO", "a" * 16), _line(END, "WARN", "a" * 16)))
+    with processing_service(lambda _: (200, body)) as (url, requests):
+        read = _connector(url, service_label="app", max_entries=1).inspect_window(WINDOW, "orders", trace_id="a" * 16)
+    query = parse_qs(urlsplit(requests[0]).query)
+    assert "0" * 16 + "a" * 16 in query["query"][0] and query["limit"] == ["2"]
+    assert read["scope_complete"] is False and read["truncated"] is True
+    assert [row["level"] for row in read["trace_log_records"]] == ["WARN"]
+
+
+def test_trace_filter_reads_the_body_when_service_label_is_named_trace_id():
+    connector = _connector("http://127.0.0.1", service_label="trace_id")
+    query = connector.trace_selector("orders", TRACE_A)
+    assert query.startswith('{trace_id="orders"} | line_format `{{ with fromJson (__line__) }}')
+    assert f'(count "(?i)^({TRACE_A})$" .trace_id)' in query and query.endswith("| keep trace_id")
+
+
 def test_partial_rows_keep_only_valid_records_inside_scope(processing_service):
     body = _body(
         _stream("neighbor", _line(END, "ERROR", TRACE_A)),

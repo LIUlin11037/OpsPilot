@@ -1,6 +1,7 @@
 """Read scoped service-log evidence from Loki's range query API."""
 
 import json
+import re
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from time import monotonic
 from urllib.parse import quote, urlencode, urlsplit
 
 from opspilot.connectors.http_deadline import connect_before_deadline, interrupt_at_deadline, is_loopback, remaining_time
-from opspilot.core.diagnosis import SERVICE_LOG_ERROR_LEVELS, ServiceLogRead
+from opspilot.core.diagnosis import SERVICE_LOG_ERROR_LEVELS, ServiceLogRead, TraceLogRecord
 from opspilot.core.gateway_evidence import GatewayLogEvent, GatewaySignals
 from opspilot.core.incident_window import IncidentWindow
 from opspilot.core.trace_evidence import MAX_INCIDENT_TRACE_LOOKUPS, TraceLogSelection, normalize_trace_id
@@ -19,6 +20,20 @@ from opspilot.loki_config import LOKI_MAX_RESPONSE_BYTES, LokiConfig
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _NANOSECONDS = 1_000_000_000
 _HTTP_ERRORS = {401: "authentication_failed", 403: "access_denied", 408: "request_timeout", 504: "request_timeout"}
+_ERROR_CODE_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}"
+_ERROR_CODE = re.compile(_ERROR_CODE_PATTERN)
+_LEVELS = SERVICE_LOG_ERROR_LEVELS | {"TRACE", "DEBUG", "INFO", "NOTICE", "WARN", "WARNING", "ALERT", "EMERGENCY"}
+_TRACE_LOG_PROJECTION = (
+    '{{ $level := "" }}'
+    '{{ if eq (printf "%T" .level) "string" }}'
+    '{{ $level = upper (trim .level) }}'
+    '{{ if and $level (not (count "^(' + "|".join(sorted(_LEVELS)) + ')$" $level)) }}'
+    '{{ $level = "UNKNOWN" }}{{ end }}{{ end }}'
+    '{{ $code := "" }}'
+    '{{ if and (eq (printf "%T" .error_code) "string") (count "^' + _ERROR_CODE_PATTERN + '$" .error_code) }}'
+    '{{ $code = .error_code }}{{ end }}'
+    '{"trace_id":{{ printf "%q" .trace_id }},"level":{{ printf "%q" $level }},"error_code":{{ printf "%q" $code }}}'
+)
 
 
 class _LokiReadError(Exception):
@@ -55,6 +70,26 @@ class _LogRow:
     level: str
     trace_id: object
     gateway_event: GatewayLogEvent | None = None
+    error_code: str | None = None
+
+
+def _trace_record(row: _LogRow) -> TraceLogRecord:
+    result: TraceLogRecord = {
+        "timestamp": _timestamp(row.stamp), "loki_row": row.ordinal,
+        "level": row.level if row.level in _LEVELS else "UNKNOWN",
+    }
+    if row.error_code is not None:
+        result["error_code"] = row.error_code
+    return result
+
+
+def _matches_trace(value: object, trace_id: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return normalize_trace_id(value) == trace_id
+    except ValueError:
+        return False
 
 
 def _gateway_event(
@@ -130,7 +165,7 @@ def _stream_rows(streams: list, label: str, service: str) -> Iterator[tuple[str,
 
 def _parse_rows(
     result: ServiceLogRead, body: bytearray, config: LokiConfig, service: str, start: int, end: int,
-    include_trace_candidates: bool, include_gateway_events: bool,
+    include_trace_candidates: bool, include_gateway_events: bool, trace_id: str | None,
 ) -> None:
     payload = json.loads(body)
     if not isinstance(payload, dict) or payload.get("status") != "success":
@@ -170,8 +205,14 @@ def _parse_rows(
             invalid += 1
             continue
         level = level.strip().upper()
+        entry_trace = entry.get("trace_id")
+        if trace_id is not None and not _matches_trace(entry_trace, trace_id):
+            out_of_scope += 1
+            continue
+        code = entry.get("error_code") if trace_id is not None else None
+        error_code = code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None
         event = None if signals is None else _gateway_event(entry, signals, stamp, ordinal, level)
-        rows.append(_LogRow(stamp, ordinal, level, entry.get("trace_id"), event))
+        rows.append(_LogRow(stamp, ordinal, level, entry_trace, event, error_code))
 
     rows.sort(key=lambda row: (-row.stamp, row.ordinal))
     retained = rows[:config.max_entries]
@@ -195,12 +236,28 @@ def _parse_rows(
         result["trace_candidates"] = _select_traces(errors)
     if signals is not None:
         result["gateway_log_events"] = [row.gateway_event for row in retained if row.gateway_event is not None]
+    if trace_id is not None:
+        result["trace_log_records"] = [_trace_record(row) for row in retained]
 
 
 @dataclass(frozen=True)
 class LokiConnector:
     config: LokiConfig
     token: str | None = field(default=None, repr=False)
+
+    def trace_selector(self, service: str, trace_id: str) -> str:
+        trace_id = normalize_trace_id(trace_id)
+        selector = self.config.selector(service)
+        identifiers = trace_id if not trace_id.startswith("0" * 16) else f"{trace_id}|{trace_id[16:]}"
+        match = f"(?i)^({identifiers})$"
+        # Read the JSON body directly so existing stream labels cannot supply a trace ID.
+        # Drop formatter errors before returning lines because Loki preserves their original bodies.
+        projection = (
+            '{{ with fromJson (__line__) }}'
+            '{{ if and (eq (printf "%T" .trace_id) "string") (count "' + match + '" .trace_id) }}'
+            + _TRACE_LOG_PROJECTION + '{{ end }}{{ end }}'
+        )
+        return f'{selector} | line_format `{projection}` | __error__="" |= `{{"trace_id":` | keep {self.config.service_label}'
 
     def unavailable(self, window: IncidentWindow, service: str, reason: str) -> ServiceLogRead:
         return {
@@ -252,9 +309,13 @@ class LokiConnector:
 
     def inspect_window(
         self, window: IncidentWindow, service: str, *, include_trace_candidates: bool = False,
-        include_gateway_events: bool = False,
+        include_gateway_events: bool = False, trace_id: str | None = None,
     ) -> ServiceLogRead:
-        selector = self.config.selector(service)
+        if trace_id is None:
+            selector = self.config.selector(service)
+        else:
+            trace_id = normalize_trace_id(trace_id)
+            selector = self.trace_selector(service, trace_id)
         start, end = _unix_nanoseconds(window.start), _unix_nanoseconds(window.end)
         params = {
             "query": selector, "start": start, "end": end + 1,
@@ -280,7 +341,7 @@ class LokiConnector:
         result = self.unavailable(window, service, "invalid_response")
         result["http_status"] = status
         try:
-            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates, include_gateway_events)
+            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates, include_gateway_events, trace_id)
         except (ValueError, RecursionError):
             return result
         del result["reason"]

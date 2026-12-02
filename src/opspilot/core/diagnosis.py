@@ -105,6 +105,16 @@ class ServiceLogReadFields(Observation):
     window_end: str
 
 
+class _TraceLogRecordFields(TypedDict):
+    timestamp: str
+    loki_row: int
+    level: str
+
+
+class TraceLogRecord(_TraceLogRecordFields, total=False):
+    error_code: str
+
+
 class ServiceLogRead(ServiceLogReadFields, total=False):
     error_count: int
     reason: str
@@ -124,6 +134,7 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
     log_gaps: list[str]
     http_status: int
     gateway_log_events: list[GatewayLogEvent]
+    trace_log_records: list[TraceLogRecord]
 
 
 class ServiceLogEvidence(ServiceLogRead):
