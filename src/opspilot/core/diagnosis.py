@@ -9,6 +9,7 @@ from typing import Annotated, Literal, Protocol, TypedDict, TypeVar
 
 from langgraph.graph import END, START, StateGraph
 
+from opspilot.core.gateway_evidence import GatewayLogEvent, GatewaySignals
 from opspilot.core.incident_report import IncidentDetails
 from opspilot.core.metrics import MetricRead
 from opspilot.core.trace_evidence import (
@@ -122,6 +123,7 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
     truncated: bool
     log_gaps: list[str]
     http_status: int
+    gateway_log_events: list[GatewayLogEvent]
 
 
 class ServiceLogEvidence(ServiceLogRead):
@@ -222,6 +224,7 @@ class PlannedCheck(_PlannedCheckFields, total=False):
     window_end: str
     max_entries: int
     request_entry_limit: int
+    gateway_signals: GatewaySignals
 
 
 class _SkippedCheckFields(TypedDict):

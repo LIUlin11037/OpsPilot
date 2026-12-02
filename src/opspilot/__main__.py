@@ -597,6 +597,8 @@ def _historical_log(
             "max_response_bytes": LOKI_MAX_RESPONSE_BYTES, "request_entry_limit": config.max_entries + 1,
             "window_start": window.start.isoformat(), "window_end": window.end.isoformat(),
         }
+        if config.gateway_signals is not None:
+            check["gateway_signals"] = config.gateway_signals
 
         def observe(_: float) -> Evidence:
             log = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))

@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from opspilot.connectors.http_deadline import connect_before_deadline, interrupt_at_deadline, is_loopback, remaining_time
 from opspilot.core.diagnosis import SERVICE_LOG_ERROR_LEVELS, ServiceLogRead
+from opspilot.core.gateway_evidence import GatewayLogEvent, GatewaySignals
 from opspilot.core.incident_window import IncidentWindow
 from opspilot.core.trace_evidence import MAX_INCIDENT_TRACE_LOOKUPS, TraceLogSelection, normalize_trace_id
 from opspilot.loki_config import LOKI_MAX_RESPONSE_BYTES, LokiConfig
@@ -53,6 +54,33 @@ class _LogRow:
     ordinal: int
     level: str
     trace_id: object
+    gateway_event: GatewayLogEvent | None = None
+
+
+def _gateway_event(
+    entry: dict, signals: GatewaySignals, stamp: int, ordinal: int, level: str,
+) -> GatewayLogEvent | None:
+    raw_status = entry.get(signals["status_field"])
+    if isinstance(raw_status, str) and len(raw_status) == 3 and raw_status.isascii() and raw_status.isdecimal():
+        raw_status = int(raw_status)
+    status = raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
+    if (status is None or status < 500) and level not in SERVICE_LOG_ERROR_LEVELS:
+        return None
+    raw_markers = entry.get(signals["marker_field"])
+    tokens = raw_markers.split(",") if isinstance(raw_markers, str) and len(raw_markers) <= 512 else []
+    markers = list(dict.fromkeys(token.strip() for token in tokens))
+    known = [marker for marker in markers if marker in signals["markers"]]
+    event: GatewayLogEvent = {
+        "status": status, "markers": known, "markers_known": bool(known) and known == markers,
+        "timestamp_unix_nano": str(stamp), "loki_row": ordinal,
+    }
+    trace_id = entry.get("trace_id")
+    if isinstance(trace_id, str):
+        try:
+            event["trace_id"] = normalize_trace_id(trace_id)
+        except ValueError:
+            pass
+    return event
 
 
 def _select_traces(rows: list[_LogRow]) -> TraceLogSelection:
@@ -102,7 +130,7 @@ def _stream_rows(streams: list, label: str, service: str) -> Iterator[tuple[str,
 
 def _parse_rows(
     result: ServiceLogRead, body: bytearray, config: LokiConfig, service: str, start: int, end: int,
-    include_trace_candidates: bool,
+    include_trace_candidates: bool, include_gateway_events: bool,
 ) -> None:
     payload = json.loads(body)
     if not isinstance(payload, dict) or payload.get("status") != "success":
@@ -111,6 +139,7 @@ def _parse_rows(
     if not isinstance(data, dict) or data.get("resultType") != "streams" or not isinstance(data.get("result"), list):
         raise ValueError
 
+    signals = config.gateway_signals if include_gateway_events else None
     rows: list[_LogRow] = []
     invalid = out_of_scope = ordinal = malformed = 0
     for scope, value in _stream_rows(data["result"], config.service_label, service):
@@ -140,7 +169,9 @@ def _parse_rows(
         except (ValueError, RecursionError):
             invalid += 1
             continue
-        rows.append(_LogRow(stamp, ordinal, level.strip().upper(), entry.get("trace_id")))
+        level = level.strip().upper()
+        event = None if signals is None else _gateway_event(entry, signals, stamp, ordinal, level)
+        rows.append(_LogRow(stamp, ordinal, level, entry.get("trace_id"), event))
 
     rows.sort(key=lambda row: (-row.stamp, row.ordinal))
     retained = rows[:config.max_entries]
@@ -162,6 +193,8 @@ def _parse_rows(
         result["malformed_streams"] = malformed
     if include_trace_candidates:
         result["trace_candidates"] = _select_traces(errors)
+    if signals is not None:
+        result["gateway_log_events"] = [row.gateway_event for row in retained if row.gateway_event is not None]
 
 
 @dataclass(frozen=True)
@@ -219,6 +252,7 @@ class LokiConnector:
 
     def inspect_window(
         self, window: IncidentWindow, service: str, *, include_trace_candidates: bool = False,
+        include_gateway_events: bool = False,
     ) -> ServiceLogRead:
         selector = self.config.selector(service)
         start, end = _unix_nanoseconds(window.start), _unix_nanoseconds(window.end)
@@ -246,7 +280,7 @@ class LokiConnector:
         result = self.unavailable(window, service, "invalid_response")
         result["http_status"] = status
         try:
-            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates)
+            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates, include_gateway_events)
         except (ValueError, RecursionError):
             return result
         del result["reason"]

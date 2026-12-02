@@ -13,6 +13,14 @@ START = 946684800000000000
 END = 946684920000000000
 TRACE_A = "12345678123456781234567812345678"
 TRACE_B = "abcdef12abcdef12abcdef12abcdef12"
+GATEWAY_SIGNALS = {
+    "status_field": "response",
+    "marker_field": "signals",
+    "markers": {
+        "failed": {"category": "upstream_connect_failure", "status": 503},
+        "expired": {"category": "upstream_timeout", "status": 504},
+    },
+}
 
 
 def _connector(url, token=None, **options):
@@ -116,6 +124,45 @@ def test_entry_limit_keeps_newest_and_marks_incomplete(processing_service):
     assert read["scope_complete"] is False and read["truncated"] is True
     assert read["matched_entries"] == 1 and read["error_count"] == 0
     assert "trace_candidates" not in read
+
+
+def test_gateway_events_use_only_configured_fields_and_scoped_rows(processing_service):
+    def row(stamp, status, marker, trace=TRACE_A, level="INFO"):
+        return [str(stamp), json.dumps({
+            "level": level, "response": status, "signals": marker, "trace_id": trace, "message": "private text",
+        })]
+
+    body = _body(
+        _stream("neighbor", row(END, 503, "failed")),
+        _stream("api", row(END + 1, 503, "failed"), row(END, 503, "failed"),
+                row(END - 1, 503, "raw private signal", trace="invalid"),
+                row(START, 200, "-")),
+    )
+    with processing_service(lambda _: (200, body)) as (url, _):
+        base = {"service_label": "app", "max_entries": 3}
+        read = _connector(url, **base, gateway_signals=GATEWAY_SIGNALS).inspect_window(
+            WINDOW, "api", include_gateway_events=True,
+        )
+        legacy = _connector(url, **base).inspect_window(WINDOW, "api")
+    assert "gateway_log_events" not in legacy
+    exact, unknown = read["gateway_log_events"]
+    assert exact == {
+        "status": 503, "markers": ["failed"], "markers_known": True, "trace_id": TRACE_A,
+        "timestamp_unix_nano": str(END), "loki_row": 3,
+    }
+    assert unknown["markers"] == [] and not unknown["markers_known"] and "trace_id" not in unknown
+    assert "private" not in repr(read)
+
+
+@pytest.mark.parametrize("mapping", [
+    {},
+    {**GATEWAY_SIGNALS, "status_field": "bad field"},
+    {**GATEWAY_SIGNALS, "markers": {"invalid": {"category": "injected", "status": 503}}},
+    {**GATEWAY_SIGNALS, "markers": {"failed": {"category": "upstream_connect_failure", "status": 200}}},
+])
+def test_gateway_signal_mapping_rejects_invalid_configuration(mapping):
+    with pytest.raises(ValueError, match="loki.gateway_signals"):
+        _connector("http://127.0.0.1", gateway_signals=mapping)
 
 
 @pytest.mark.parametrize(("status", "body", "outcome", "reason"), [
