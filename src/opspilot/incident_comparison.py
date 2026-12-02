@@ -5,17 +5,21 @@ from datetime import datetime, timezone
 from typing import Literal, TypedDict, cast
 
 from opspilot.core.diagnosis import DiagnosisStatus, Evidence, HealthEvidence, MetricEvidence, ServiceLogEvidence
+from opspilot.core.gateway_evidence import GATEWAY_FAILURE_CATEGORIES, GatewayFailureEvidence
 from opspilot.core.incident_report import IncidentDetails
-from opspilot.core.trace_evidence import FollowedRequest, TraceLogCandidate
+from opspilot.core.incident_window import timestamp_parts
+from opspilot.core.trace_evidence import FollowedRequest, TraceLogCandidate, normalize_trace_id
 from opspilot.task_store import StoredReport
 
 
 WindowRelation = Literal["same_window", "overlap", "after_window_later", "after_window_earlier"]
 WindowBounds = tuple[datetime, datetime]
+GatewayWindow = tuple[tuple[datetime, str], tuple[datetime, str]]
 ObservationKey = tuple[Literal["log", "metric"], str]
 _METRIC_IDENTITY = ("source", "service", "expression", "unit", "step_seconds", "threshold")
 _LOG_IDENTITY = ("source", "service")
 _LOG_SOURCE_FIELDS = ("log_backend", "tenant", "service_label")
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 class IndexedHealth(TypedDict):
@@ -40,12 +44,16 @@ class TraceContext(TypedDict):
     entries: list[TraceEntry]
 
 
-class IncidentObservation(TypedDict):
+class _IncidentObservationFields(TypedDict):
     task_id: str
     status: DiagnosisStatus
     current_http: IndexedHealth
     window: IncidentDetails
     trace_followups: TraceContext | None
+
+
+class IncidentObservation(_IncidentObservationFields, total=False):
+    gateway_failure_evidence: GatewayFailureEvidence
 
 
 class WindowEvidenceComparison(TypedDict):
@@ -178,6 +186,88 @@ def _observations(report: StoredReport, summary: IncidentDetails) -> dict[Observ
     return collected
 
 
+def _unix_nanos(stamp: datetime) -> int:
+    delta = stamp - _EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
+
+
+def _gateway_window(item: Mapping[str, object]) -> GatewayWindow:
+    return timestamp_parts(cast(str, item["window_start"])), timestamp_parts(cast(str, item["window_end"]))
+
+
+def _validate_gateway_counts(gateway: GatewayFailureEvidence, log: ServiceLogEvidence, bounds: GatewayWindow) -> None:
+    groups = gateway["classifications"]
+    unknown = gateway["unknown_count"]
+    if not isinstance(groups, list) or type(unknown) is not int or unknown < 0:
+        raise ValueError("Invalid gateway counts.")
+    if gateway["coverage"] == "unavailable":
+        if groups or unknown:
+            raise ValueError("Unavailable logs cannot have gateway observations.")
+        return
+    matched, received = log.get("matched_entries"), log.get("received_entries")
+    if type(matched) is not int or type(received) is not int or not 0 <= matched <= received:
+        raise ValueError("Invalid retained and received log counts.")
+    if gateway["coverage"] == "complete" and (matched != received or log.get("truncated") or log.get("log_gaps")):
+        raise ValueError("Complete coverage disagrees with retained rows or recorded log gaps.")
+    first, last = bounds
+    categories, locators = set(), set()
+    total = unknown
+    for group in groups:
+        category, count, samples = group["category"], group["count"], group["samples"]
+        if (
+            category not in GATEWAY_FAILURE_CATEGORIES or category in categories or type(count) is not int or count < 1
+            or not isinstance(samples, list) or not 1 <= len(samples) <= min(count, 3)
+        ):
+            raise ValueError("Invalid gateway classification or sample count.")
+        categories.add(category)
+        total += count
+        for sample in samples:
+            row, status, markers = sample["loki_row"], sample["status"], sample["markers"]
+            readable, remainder = timestamp_parts(sample["timestamp"])
+            stamp_text = sample["timestamp_unix_nano"]
+            stamp = int(stamp_text)
+            if (
+                type(row) is not int or not 1 <= row <= received or row in locators
+                or type(status) is not int or not 500 <= status <= 599
+                or not isinstance(markers, list) or not markers or not all(isinstance(marker, str) and marker for marker in markers)
+                or len(remainder) > 3 or _unix_nanos(readable) + int(remainder.ljust(3, "0")) != stamp
+                or str(stamp) != stamp_text or not first <= (readable, remainder) <= last
+            ):
+                raise ValueError("Invalid gateway log sample.")
+            if "trace_id" in sample and normalize_trace_id(sample["trace_id"]) != sample["trace_id"]:
+                raise ValueError("Invalid gateway log sample Trace ID.")
+            locators.add(row)
+    if total > matched:
+        raise ValueError("Gateway observations exceed the retained log rows.")
+
+
+def _add_gateway_evidence(
+    report: StoredReport, side: IncidentObservation, indexed: IndexedWindowEvidence | None,
+) -> None:
+    gateway = report.get("gateway_failure_evidence")
+    if gateway is None:
+        return
+    try:
+        if indexed is None or type(gateway["evidence_index"]) is not int or gateway["evidence_index"] != indexed["evidence_index"]:
+            raise ValueError("Expected the historical log evidence index.")
+        log = cast(ServiceLogEvidence, indexed["evidence"])
+        bounds = _gateway_window(side["window"])
+        if (
+            log.get("log_backend") != "loki" or log.get("service") != side["window"]["service"]
+            or _gateway_window(log) != bounds or not log.get("source")
+        ):
+            raise ValueError("Expected Loki evidence for this service and window.")
+        coverage = "unavailable"
+        if log["outcome"] == "observed":
+            coverage = "complete" if log.get("scope_complete") is True else "partial"
+        if gateway["coverage"] != coverage:
+            raise ValueError("Gateway and log coverage disagree.")
+        _validate_gateway_counts(gateway, log, bounds)
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"Task {report['task_id']} has invalid gateway evidence. {error}") from error
+    side["gateway_failure_evidence"] = gateway
+
+
 def _covers_scope(item: Mapping[str, object], service: str, bounds: WindowBounds) -> bool:
     if item.get("service") != service or item.get("unscoped_entries", 0):
         return False
@@ -232,6 +322,8 @@ def compare_incident_reports(before: StoredReport, after: StoredReport) -> Incid
     before_bounds, after_bounds = windows
     baseline = _observations(before, first["window"])
     followup = _observations(after, second["window"])
+    _add_gateway_evidence(before, first, baseline.get(("log", "service_log")))
+    _add_gateway_evidence(after, second, followup.get(("log", "service_log")))
     observations: list[WindowEvidenceComparison] = []
     for key in sorted(baseline.keys() | followup.keys()):
         earlier, later = baseline.get(key), followup.get(key)

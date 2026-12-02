@@ -122,6 +122,87 @@ def traced_report():
     return before
 
 
+def gateway_report(task_id, *, coverage="complete", matched=True, unknown=0):
+    report = incident_report(task_id)
+    log = report["evidence"][1]
+    log.update(
+        source="http://127.0.0.1:3100/loki/api/v1/query_range", log_backend="loki",
+        service_label="service_name", tenant=None, scope_complete=coverage == "complete",
+        outcome="missing" if coverage == "unavailable" else "observed",
+        matched_entries=8 if coverage == "complete" else 6, received_entries=8,
+    )
+    samples = [{
+        "status": 503, "markers": ["SC"], "timestamp": "2026-01-01T00:00:00.123456789+00:00",
+        "timestamp_unix_nano": "1767225600123456789", "loki_row": 7,
+    }]
+    report["gateway_failure_evidence"] = {
+        "evidence_index": 1, "coverage": coverage, "unknown_count": unknown,
+        "classifications": [{"category": "upstream_connect_failure", "count": 1, "samples": samples}] if matched else [],
+    }
+    return report
+
+
+@pytest.mark.parametrize(("coverage", "unknown"), [("complete", 6), ("partial", 3), ("unavailable", 0)])
+def test_gateway_observations_keep_coverage_and_exact_citations_per_task(coverage, unknown):
+    before = gateway_report("before")
+    after = gateway_report("after", coverage=coverage, matched=False, unknown=unknown)
+    # A valid log can have different evidence indexes on the two sides.
+    after["evidence"][1], after["evidence"][2] = after["evidence"][2], after["evidence"][1]
+    after["gateway_failure_evidence"]["evidence_index"] = 2
+    original = deepcopy((before, after))
+    pair = compare_incident_reports(before, after)
+    assert pair["before"]["gateway_failure_evidence"] == before["gateway_failure_evidence"]
+    assert pair["after"]["gateway_failure_evidence"] == after["gateway_failure_evidence"]
+    assert (before, after) == original
+
+
+def test_gateway_comparison_leaves_legacy_sides_unchanged():
+    legacy = incident_report("old")
+    older = compare_incident_reports(legacy, incident_report("also-old"))
+    mixed = compare_incident_reports(legacy, gateway_report("new"))
+    assert mixed["before"] == older["before"]
+    assert "gateway_failure_evidence" not in older["after"]
+    assert "gateway_failure_evidence" in mixed["after"]
+
+
+@pytest.mark.parametrize("problem", [
+    "http", "metric", "boolean", "service", "window", "nano_window", "coverage", "sample", "count",
+    "lost_rows", "truncated", "log_gap",
+])
+def test_gateway_comparison_rejects_invalid_owned_log_evidence(problem, monkeypatch):
+    before = gateway_report("before")
+    gateway = before["gateway_failure_evidence"]
+    log = before["evidence"][1]
+    if problem in ("http", "metric", "boolean"):
+        gateway["evidence_index"] = {"http": 0, "metric": 2, "boolean": True}[problem]
+    elif problem == "service":
+        log["service"] = "neighbor"
+    elif problem == "window":
+        log["window_end"] = "2026-01-01T00:01:29Z"
+    elif problem == "nano_window":
+        from opspilot.core.incident_window import timestamp_parts
+
+        # Match datetime parsing on versions that accept but truncate fractions below microseconds.
+        monkeypatch.setattr("opspilot.incident_comparison._utc", lambda stamp: timestamp_parts(stamp)[0])
+        log["window_start"] = "2026-01-01T00:00:00.000000001Z"
+    elif problem == "coverage":
+        log["scope_complete"] = False
+    elif problem == "sample":
+        gateway["classifications"][0]["samples"][0].update(
+            timestamp="2026-01-01T00:01:30.000000001+00:00", timestamp_unix_nano="1767225690000000001",
+        )
+    elif problem == "lost_rows":
+        log["matched_entries"] = 7
+    elif problem == "truncated":
+        log["truncated"] = True
+    elif problem == "log_gap":
+        log["log_gaps"] = ["backend_warnings"]
+    else:
+        gateway["unknown_count"] = 8
+    with pytest.raises(ValueError, match="before.*gateway"):
+        compare_incident_reports(before, incident_report("after"))
+
+
 def test_trace_context_uses_only_its_own_candidates_and_evidence():
     before, after = traced_report(), incident_report("after")
     original = deepcopy(before)
