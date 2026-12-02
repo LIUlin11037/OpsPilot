@@ -1,0 +1,25 @@
+services:
+  gateway:
+    image: haproxy:3.2.12-alpine
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1::8080"
+    depends_on:
+      - backend
+  backend:
+    image: python:3.12-slim
+    command: ["python", "-u", "/fixture.py"]
+    volumes:
+      - ./fixture.py:/fixture.py:ro
+  loki:
+    image: grafana/loki:3.6.7
+    command: ["-config.file=/etc/loki/local-config.yaml", "-auth.enabled=true", "-reporting.enabled=false"]
+    ports:
+      - "127.0.0.1::3100"
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1::9090"
