@@ -9,7 +9,7 @@ from typing import cast
 from opspilot.core.diagnosis import CheckCondition, Evidence, PlannedCheck, ServiceLogEvidence, ToolCall
 from opspilot.core.gateway_evidence import GatewayFailureEvidence
 from opspilot.core.incident_window import timestamp_parts
-from opspilot.core.trace_evidence import IncidentTraceDetails
+from opspilot.core.trace_evidence import IncidentTraceDetails, RequestTraceSummary
 from opspilot.incident_comparison import IncidentComparison, IncidentObservation, IndexedWindowEvidence
 from opspilot.report_comparison import (
     EndpointChange,
@@ -496,6 +496,52 @@ def render_incident_comparison_markdown(comparison: IncidentComparison) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _call_side(service: str | None, status: str | None, index: int | None) -> str:
+    return "Unconfirmed" if index is None else f"{_value(service)} ({_value(status)}, evidence {index})"
+
+
+def _service_call_lines(trace: RequestTraceSummary) -> list[str]:
+    summary = trace.get("service_calls")
+    if summary is None:
+        return []
+    outcomes = {
+        "downstream_error_recorded": "Downstream error recorded",
+        "caller_error_only": "Caller recorded an error, downstream recorded OK",
+        "downstream_unconfirmed": "Downstream unconfirmed",
+    }
+    reasons = {
+        "caller_service_unknown": "Caller service is missing",
+        "downstream_span_missing": "No direct server span was returned",
+        "downstream_service_unconfirmed": "A distinct receiving service could not be confirmed",
+        "ambiguous_server_spans": "Multiple direct server span candidates",
+        "conflicting_server_spans": "Conflicting records for a possible receiving span",
+        "cyclic_link": "Cyclic span links",
+        "downstream_status_unconfirmed": "Receiving span status is unconfirmed",
+    }
+    checks = {
+        "inspect_downstream_logs": "Read downstream logs for this Trace ID near the recorded span time.",
+        "inspect_caller_logs": "Read caller logs for this Trace ID and check where the caller observed the error.",
+        "verify_downstream_trace": "Check trace coverage for this call using the same Trace ID.",
+    }
+    lines = [
+        "", f"### Service call evidence for {_value(trace['trace_id'])}", "",
+        "| Caller | Receiving service | Recorded result | Caller error context | Suggested read-only check |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for call in summary["calls"]:
+        caller = _call_side(call["caller_service"], call["caller_status"], call["caller_evidence_index"])
+        downstream = _call_side(call["downstream_service"], call["downstream_status"], call["downstream_evidence_index"])
+        result = outcomes[call["outcome"]]
+        if call["reason"] is not None:
+            result += f" ({reasons[call['reason']]})"
+        context = call["caller_context_evidence_index"]
+        reference = f"Evidence {context}" if context is not None else "—"
+        lines.append(f"| {caller} | {downstream} | {result} | {reference} | {checks[call['suggested_check']]} |")
+    if summary["omitted_count"]:
+        lines.extend(["", f"Additional relevant calls omitted: {summary['omitted_count']}."])
+    return lines
+
+
 def _incident_trace_lines(details: IncidentTraceDetails, evidence: list[Evidence]) -> list[str]:
     index = details["log_evidence_index"]
     lines = [
@@ -534,6 +580,10 @@ def _incident_trace_lines(details: IncidentTraceDetails, evidence: list[Evidence
             f"{_value(trace['leaf_error_evidence_indexes'])} | {_value(trace['upstream_error_evidence_indexes'])} | "
             f"{_value(trace['coverage'])} | {_value(trace['gaps'])} |"
         )
+    for followup in details["followups"]:
+        trace = followup.get("trace")
+        if trace is not None:
+            lines.extend(_service_call_lines(trace))
     return lines
 
 
@@ -625,6 +675,7 @@ def render_markdown(report: StoredReport) -> str:
             f"- **Missing parent span IDs** {_value(request_trace['missing_parent_span_ids'])}",
             f"- **Gaps** {_value(request_trace['gaps'])}",
         ])
+        lines.extend(_service_call_lines(request_trace))
 
     incident = report.get("incident")
     if incident is not None:
