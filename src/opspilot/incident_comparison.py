@@ -152,7 +152,7 @@ def _trace_entry(report: StoredReport, followup: FollowedRequest, candidate: Tra
     return {"candidate": candidate, "followup": followup, "lookup_reason": reason}
 
 
-def _traces(report: StoredReport) -> TraceContext | None:
+def incident_trace_context(report: StoredReport) -> TraceContext | None:
     details = report.get("incident_traces")
     if details is None:
         return None
@@ -183,7 +183,7 @@ def _incident(report: StoredReport) -> IncidentObservation:
     return {
         "task_id": task_id, "status": report["status"], "window": summary,
         "current_http": {"evidence_index": current_index, "evidence": cast(HealthEvidence, current)},
-        "trace_followups": _traces(report),
+        "trace_followups": incident_trace_context(report),
     }
 
 

@@ -402,6 +402,21 @@ class InvestigationDetails(TypedDict):
     conflicting_evidence_indexes: list[int]
 
 
+class DownstreamLogScope(TypedDict):
+    original_task_id: str
+    caller_evidence_index: int
+    downstream_evidence_index: int
+    trace_id: str
+    service: str
+    window_start: str
+    window_end: str
+
+
+class DownstreamLogDetails(DownstreamLogScope):
+    result: Literal["matched", "no_matches", "partial", "unavailable"]
+    evidence_index: int
+
+
 class DiagnosisReport(DiagnosisReportFields, total=False):
     tool_calls: list[ToolCall]
     skipped_checks: list[SkippedCheck]
@@ -416,6 +431,7 @@ class DiagnosisReport(DiagnosisReportFields, total=False):
     gateway_failure_evidence: GatewayFailureEvidence
     request_trace: RequestTraceSummary
     incident_traces: IncidentTraceDetails
+    downstream_log_check: DownstreamLogDetails
     previous_task_id: str
 
 

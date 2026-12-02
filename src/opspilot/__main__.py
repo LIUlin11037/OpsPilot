@@ -21,6 +21,7 @@ from opspilot.adapters.json_processing import JsonProcessingAdapter
 from opspilot.adapters.order_trace import OrderTraceAdapter
 from opspilot.adapters.simulated import SimulatedProcessingAdapter
 from opspilot.adapters.voting_snapshot import VotingSnapshotAdapter, parse_voter_id
+from opspilot.config_file import read_config_object
 from opspilot.connectors.http_health import HttpHealthConnector
 from opspilot.connectors.jaeger import JaegerConnector
 from opspilot.connectors.jsonl_service_log import JsonlServiceLogConnector
@@ -59,6 +60,7 @@ from opspilot.core.startup import run_startup
 from opspilot.core.target_trace import run_target_trace
 from opspilot.core.trace_evidence import MAX_INCIDENT_TRACE_LOOKUPS, RequestTraceRead, normalize_trace_id
 from opspilot.core.triage import select_diagnosis_route
+from opspilot.downstream_log_check import resolve_downstream_log_scope, run_downstream_log_check
 from opspilot.handoff import export_reports, import_reports
 from opspilot.health_config import DEFAULT_HEALTH_TIMEOUT_SECONDS, HealthConfig, load_health_config
 from opspilot.incident_comparison import compare_incident_reports
@@ -1101,6 +1103,11 @@ def main() -> None:
     report_command = commands.add_parser("report", help="Show a saved report.")
     report_command.add_argument("task_id", help="Task ID returned by diagnose.")
     report_command.add_argument("--format", choices=("json", "markdown"), default="json")
+    downstream = commands.add_parser("check-downstream-logs", help="Read Loki logs for a confirmed downstream call.")
+    downstream.add_argument("task_id", help="Original historical incident task ID.")
+    downstream.add_argument("--evidence-index", type=int, required=True, help="Downstream span index in the original report.")
+    downstream.add_argument("--loki-config", type=Path, required=True, help="Path to a Loki configuration JSON object.")
+    downstream.add_argument("--plan", action="store_true", help="Show the read scope without executing it.")
     export_command = commands.add_parser("export-reports", help="Write selected saved reports to a local ZIP.")
     export_command.add_argument("--output", required=True, type=Path, help="Path for a new report ZIP.")
     export_command.add_argument("task_ids", nargs="+", help="Task IDs to include.")
@@ -1330,7 +1337,28 @@ def main() -> None:
             else:
                 print(json.dumps(comparison, indent=2))
             return
-        if args.command == "report":
+        if args.command == "check-downstream-logs":
+            with _report_storage_errors(parser):
+                original = _require_report(args.db, args.task_id, parser)
+            try:
+                scope, window = resolve_downstream_log_scope(original, args.evidence_index)
+                config = parse_loki_config(read_config_object(args.loki_config, "Loki"))
+                connector = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))
+                query = connector.trace_selector(scope["service"], scope["trace_id"])
+                if args.plan:
+                    print(json.dumps({
+                        **scope, "source": config.endpoint, "method": "GET", "query": query, "count": 1,
+                        "timeout_seconds": config.timeout_seconds, "max_entries": config.max_entries,
+                        "request_entry_limit": config.max_entries + 1, "max_response_bytes": LOKI_MAX_RESPONSE_BYTES,
+                        "tenant": config.tenant,
+                    }, indent=2))
+                    return
+            except ValueError as error:
+                downstream.error(str(error))
+            report = run_downstream_log_check(
+                scope, lambda: connector.inspect_window(window, scope["service"], trace_id=scope["trace_id"]),
+            )
+        elif args.command == "report":
             stored_report = _require_report(args.db, args.task_id, parser)
         elif args.command == "diagnose-http":
             question = args.question.strip()

@@ -1,0 +1,143 @@
+import json
+from time import sleep
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from opspilot.core.incident_traces import _shift_trace
+from opspilot.downstream_log_check import resolve_downstream_log_scope, run_downstream_log_check
+from opspilot.report_markdown import render_markdown
+from opspilot.task_store import save_report
+from test_cross_service_failure import client
+from test_incident_comparison import traced_report
+from test_incident_comparison_cli import run
+from test_loki import END, START, WINDOW, _body, _line, _stream
+from test_request_trace import OTHER_TRACE_ID, TRACE_ID, diagnose, span
+
+
+def historical():
+    report = traced_report()
+    scope = {"window_start": WINDOW.start.isoformat(), "window_end": WINDOW.end.isoformat()}
+    report["incident"].update(scope)
+    log = report["evidence"][1]
+    log.update(scope)
+    candidate = log["trace_candidates"]["candidates"][0]
+    candidate.update(trace_id=TRACE_ID, timestamp=scope["window_start"])
+    request = diagnose(client(1, status="error"), span(2, parent=1, status="error", service="inventory"))
+    followup = report["incident_traces"]["followups"][0]
+    followup["trace"] = _shift_trace(request["request_trace"], 3)
+    report["evidence"][3:] = request["evidence"]
+    return report
+
+
+def command(folder, url):
+    path = folder / "loki.json"
+    path.write_text(json.dumps({"base_url": url, "service_label": "app", "timeout_seconds": 0.2}), encoding="utf-8")
+    return ("--loki-config", str(path), "--evidence-index", "5")
+
+
+@pytest.mark.parametrize(("case", "expected", "count"), [
+    ("matched", "matched", 1), ("empty", "no_matches", 0), ("partial", "partial", 1),
+    ("403", "unavailable", 0), ("timeout", "unavailable", 0),
+])
+def test_preview_and_one_bounded_read_save_a_separate_report(tmp_path, processing_service, case, expected, count):
+    def respond(_):
+        if case == "timeout":
+            sleep(0.65)
+        if case == "403":
+            return 403, b"private denied response"
+        entries = [] if case == "empty" else [_line(END, "ERROR", TRACE_ID)]
+        if case == "partial":
+            entries.extend([_line(END, "ERROR", OTHER_TRACE_ID), _line(START - 1, "ERROR", TRACE_ID)])
+        return 200, _body(_stream("inventory", *entries))
+
+    database = tmp_path / "reports.sqlite3"
+    original = save_report(database, historical())
+    disk = database.read_bytes()
+    with processing_service(respond) as (url, requests):
+        args = (original["task_id"], *command(tmp_path, url))
+        preview = run(database, "check-downstream-logs", *args, "--plan")
+        assert preview.returncode == 0, preview.stderr
+        plan = json.loads(preview.stdout)
+        assert plan["service"] == "inventory" and plan["trace_id"] == TRACE_ID
+        assert plan["window_start"] == WINDOW.start.isoformat() and plan["method"] == "GET"
+        assert requests == [] and database.read_bytes() == disk
+        saved = run(database, "check-downstream-logs", *args)
+        assert saved.returncode == 0, saved.stderr
+    assert len(requests) == 1
+    parsed = urlsplit(requests[0])
+    assert parsed.path == "/processing/loki/api/v1/query_range"
+    assert parse_qs(parsed.query)["query"] == [plan["query"]]
+    report = json.loads(saved.stdout)
+    check = report["downstream_log_check"]
+    assert check["result"] == expected and check["original_task_id"] == original["task_id"]
+    assert check["downstream_evidence_index"] == 5 and report["task_id"] != original["task_id"]
+    assert report["status"] == "undetermined"
+    assert len(report["evidence"][0].get("trace_log_records", [])) == count
+    if case in ("403", "timeout"):
+        assert report["evidence"][0]["reason"] == {"403": "access_denied", "timeout": "request_timeout"}[case]
+    assert "private" not in saved.stdout
+    assert json.loads(run(database, "report", report["task_id"]).stdout) == report
+    assert json.loads(run(database, "report", original["task_id"]).stdout) == original
+    markdown = run(database, "report", report["task_id"], "--format", "markdown")
+    assert markdown.returncode == 0 and "Downstream log check" in markdown.stdout and TRACE_ID in markdown.stdout
+
+
+@pytest.mark.parametrize("problem", [
+    "missing", "wrong_parent", "wrong_window", "foreign_log", "foreign_trace", "missing_span", "failed_lookup",
+    "foreign_source", "foreign_observation",
+])
+def test_invalid_original_reference_stops_before_contacting_loki(tmp_path, processing_service, problem):
+    report = historical()
+    trace = report["incident_traces"]["followups"][0]["trace"]
+    if problem == "missing":
+        del trace["service_calls"]
+    elif problem == "wrong_parent":
+        report["evidence"][5]["parent_span_id"] = None
+    elif problem == "wrong_window":
+        report["evidence"][1]["trace_candidates"]["candidates"][0]["timestamp"] = "2000-01-01T00:02:00.000000001Z"
+    elif problem == "foreign_log":
+        report["evidence"][1]["service"] = "neighbor"
+    elif problem == "foreign_trace":
+        report["evidence"][5]["trace_id"] = OTHER_TRACE_ID
+    elif problem == "missing_span":
+        report["evidence"][5]["outcome"] = "missing"
+    elif problem == "failed_lookup":
+        report["evidence"][3]["outcome"] = "timeout"
+    elif problem == "foreign_source":
+        report["evidence"][5]["source"] = "foreign"
+    else:
+        report["evidence"][5]["observed_at"] = "2000-01-01T00:00:00+00:00"
+    database = tmp_path / "reports.sqlite3"
+    saved = save_report(database, report)
+    disk = database.read_bytes()
+    with processing_service(lambda _: (200, b"")) as (url, requests):
+        response = run(database, "check-downstream-logs", saved["task_id"], *command(tmp_path, url))
+    assert response.returncode == 2 and saved["task_id"] in response.stderr
+    assert requests == [] and database.read_bytes() == disk
+
+
+@pytest.mark.parametrize("problem", ["negative_index", "bool_index", "caller_markup", "foreign_service", "row_markup"])
+def test_downstream_markdown_rejects_invalid_saved_evidence(tmp_path, problem):
+    database = tmp_path / "reports.sqlite3"
+    scope, _ = resolve_downstream_log_scope(save_report(database, historical()), 5)
+    original_scope = {key: scope[key] for key in ("service", "window_start", "window_end")}
+    supplemental = run_downstream_log_check(scope, lambda: {
+        **original_scope, "source": "simulated:loki", "observed_at": scope["window_end"],
+        "log_backend": "loki", "outcome": "observed", "scope_complete": True,
+        "trace_log_records": [{"timestamp": scope["window_end"], "level": "ERROR", "loki_row": 1}],
+    })
+    check = supplemental["downstream_log_check"]
+    row = supplemental["evidence"][0]
+    if problem == "negative_index":
+        check["evidence_index"] = -1
+    elif problem == "bool_index":
+        check["evidence_index"] = False
+    elif problem == "caller_markup":
+        check["caller_evidence_index"] = "\n# fake evidence"
+    elif problem == "foreign_service":
+        row["service"] = "neighbor"
+    else:
+        row["trace_log_records"][0]["loki_row"] = "\n# fake evidence"
+    with pytest.raises(ValueError, match="evidence|row number"):
+        render_markdown(save_report(database, supplemental))

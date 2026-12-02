@@ -641,6 +641,41 @@ def render_markdown(report: StoredReport) -> str:
     if "requested_message_id" in report:
         lines.append(f"- **Requested message ID** {_value(report['requested_message_id'])}")
 
+    downstream_check = report.get("downstream_log_check")
+    if downstream_check is not None:
+        index = downstream_check["evidence_index"]
+        caller = downstream_check["caller_evidence_index"]
+        downstream = downstream_check["downstream_evidence_index"]
+        if any(type(value) is not int or value < 0 for value in (index, caller, downstream)) or index >= len(report["evidence"]):
+            raise ValueError("Invalid downstream log evidence indexes.")
+        evidence = report["evidence"][index]
+        if (
+            evidence["tool"] != "inspect_service_log" or evidence.get("log_backend") != "loki"
+            or any(evidence.get(field) != downstream_check[field] for field in ("service", "window_start", "window_end"))
+        ):
+            raise ValueError("Supplemental log evidence does not match the downstream log scope.")
+        lines.extend([
+            "", "## Downstream log check", "",
+            f"- **Original task ID** {_value(downstream_check['original_task_id'])}",
+            f"- **Original caller and downstream evidence** {caller}, {downstream}",
+            f"- **Trace ID** {_value(downstream_check['trace_id'])}",
+            f"- **Downstream service** {_value(downstream_check['service'])}",
+            f"- **Historical window** {_value(downstream_check['window_start'])} to "
+            f"{_value(downstream_check['window_end'])}",
+            f"- **Result** {_value(downstream_check['result'])}",
+            f"- **Supplemental log evidence** {index}",
+        ])
+        records = evidence.get("trace_log_records", [])
+        if records:
+            lines.extend(["", "| UTC time | Loki result row | Level | Error code |", "| --- | ---: | --- | --- |"])
+            for record in records:
+                if type(record["loki_row"]) is not int or record["loki_row"] < 1:
+                    raise ValueError("Invalid Loki result row number.")
+                lines.append(
+                    f"| {_value(record['timestamp'])} | {record['loki_row']} | {_value(record['level'])} | "
+                    f"{_value(record.get('error_code'))} |"
+                )
+
     planned_scope = report.get("planned_scope")
     if planned_scope:
         lines.extend(["", "## Planned scope", ""])
@@ -756,7 +791,7 @@ def render_markdown(report: StoredReport) -> str:
 
     lines.extend(["", "## Evidence", ""])
     if report["evidence"]:
-        show_indexes = incident is not None or request_trace is not None
+        show_indexes = incident is not None or request_trace is not None or downstream_check is not None
         index_header = "Index | " if show_indexes else ""
         index_separator = "---: | " if show_indexes else ""
         lines.extend([
