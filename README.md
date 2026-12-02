@@ -290,6 +290,8 @@ HAProxy 隔离验收演示了如何用原生终止标记配置相同的诊断流
 
 单次请求和历史报告都能查看有证据支持的跨服务调用，核对调用方、下游状态与证据缺口。 [跨服务失败定位与回放](docs/v2.8-cross-service-failure.md)
 
+历史报告确认下游服务记录错误后，可按原任务 ID 和证据编号预览并补查同一 Trace ID 的 Loki 日志，再按新任务 ID 回读结果。 [按需补查下游日志](docs/v2.9-on-demand-downstream-logs.md)
+
 ## 只读查询 Prometheus 指标
 
 HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p95 延迟，恢复后可显式复查并按任务 ID 对比。[配置与隔离验收](docs/v1.1-prometheus.md)
