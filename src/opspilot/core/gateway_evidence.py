@@ -28,3 +28,28 @@ class _GatewayLogEventFields(TypedDict):
 
 class GatewayLogEvent(_GatewayLogEventFields, total=False):
     trace_id: str
+
+
+class _GatewaySampleFields(TypedDict):
+    status: int
+    markers: list[str]
+    timestamp: str
+    timestamp_unix_nano: str
+    loki_row: int
+
+
+class GatewayFailureSample(_GatewaySampleFields, total=False):
+    trace_id: str
+
+
+class GatewayClassification(TypedDict):
+    category: GatewayFailureCategory
+    count: int
+    samples: list[GatewayFailureSample]
+
+
+class GatewayFailureEvidence(TypedDict):
+    evidence_index: int
+    coverage: Literal["complete", "partial", "unavailable"]
+    unknown_count: int
+    classifications: list[GatewayClassification]

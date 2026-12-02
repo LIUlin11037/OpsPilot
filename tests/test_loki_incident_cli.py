@@ -5,6 +5,7 @@ from threading import Event
 from urllib.parse import urlsplit
 
 from test_incident_trace_cli import A, QUERY, output, respond, run, write_target
+from test_loki import GATEWAY_SIGNALS
 
 
 def _write_target(directory, url, **loki):
@@ -32,10 +33,11 @@ def test_loki_preview_resume_recheck_and_read_back(tmp_path, processing_service,
     monkeypatch.setenv("OPSPILOT_LOKI_TOKEN", "test-read-token")
     interrupted = Event()
     allow_metrics = Event()
+    event = [_ERROR[0], json.dumps({"level": "ERROR", "trace_id": A, "response": 503, "signals": "failed"})]
 
     def response(path):
         if urlsplit(path).path == _LOGS:
-            return 200, _logs(_ERROR)
+            return 200, _logs(event)
         if urlsplit(path).path == _METRICS:
             interrupted.set()
             allow_metrics.wait(10)
@@ -43,7 +45,7 @@ def test_loki_preview_resume_recheck_and_read_back(tmp_path, processing_service,
 
     with processing_service(response) as (url, requests):
         base = url.removesuffix("/processing")
-        _write_target(tmp_path, base, tenant="audit", max_entries=2)
+        _write_target(tmp_path, base, tenant="audit", max_entries=2, gateway_signals=GATEWAY_SIGNALS)
         preview = output(run(tmp_path, *QUERY, "--follow-traces", "--plan", "Inspect Loki"))
         assert not requests and not (tmp_path / "reports.sqlite3").exists()
         check = preview["checks"][1]
@@ -66,19 +68,25 @@ def test_loki_preview_resume_recheck_and_read_back(tmp_path, processing_service,
         old = output(run(tmp_path, "task", task_id))
         first_log = old["checkpoint"]["evidence"][1]
         assert old["request"]["loki"]["tenant"] == "audit"
+        assert old["request"]["loki"]["gateway_signals"] == GATEWAY_SIGNALS
+        assert first_log["gateway_log_events"][0]["trace_id"] == A
         assert first_log["error_count"] == 1
         assert "test-read-token" not in repr(old)
         assert b"test-read-token" not in (tmp_path / "reports.sqlite3").read_bytes()
 
         (tmp_path / "target.json").unlink()
         report = output(run(tmp_path, "resume", task_id))
-        assert report["task_id"] == task_id and report["evidence"][1] == first_log
+        assert report["task_id"] == task_id
+        assert report["evidence"][1] == {key: value for key, value in first_log.items() if key != "gateway_log_events"}
+        gateway = report["gateway_failure_evidence"]
+        assert gateway["classifications"][0]["category"] == "upstream_connect_failure"
         assert report["incident_traces"]["followups"][0]["trace"]["trace_id"] == A
         check = report["next_checks"][-1]
         assert check["action"] == "inspect_historical_anomaly" and check["scope"]["trace_id"] == A
         assert [urlsplit(path).path for path in requests].count(_LOGS) == 1
         recheck = output(run(tmp_path, "recheck", task_id))
         assert recheck["previous_task_id"] == task_id and recheck["task_id"] != task_id
+        assert recheck["gateway_failure_evidence"] == gateway
         assert recheck["next_checks"][-1] == check
         assert [urlsplit(path).path for path in requests].count(_LOGS) == 2
 

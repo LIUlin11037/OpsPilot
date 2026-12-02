@@ -10,6 +10,8 @@ from langgraph.graph import END, START, StateGraph
 from opspilot.core.diagnosis import (
     DiagnosisReport, Evidence, ToolName, measure_tool_call, suggest_next_checks, tool_call_from_evidence,
 )
+from opspilot.core.gateway_diagnosis import add_gateway_failure_evidence
+from opspilot.core.gateway_evidence import GatewayMarkerRule
 from opspilot.core.incident_report import summarize_incident
 from opspilot.core.incident_next_checks import suggest_incident_checks
 from opspilot.core.incident_traces import IncidentTraceTool, attach_incident_traces
@@ -24,6 +26,7 @@ class WindowRead:
     read: Callable[[float], Evidence]
     unavailable: Callable[[str], Evidence]
     timeout_seconds: float
+    gateway_markers: dict[str, GatewayMarkerRule] | None = None
 
 
 class _State(TypedDict, total=False):
@@ -92,5 +95,8 @@ def run_incident_diagnosis(
         graph.add_edge("collect_window", "follow_traces")
         graph.add_edge("follow_traces", END)
     report = graph.compile().invoke({})["report"]
+    gateway_markers = next((read.gateway_markers for read in reads if read.gateway_markers is not None), None)
+    if gateway_markers is not None:
+        add_gateway_failure_evidence(report, gateway_markers)
     report["next_checks"] = suggest_incident_checks(report)
     return report

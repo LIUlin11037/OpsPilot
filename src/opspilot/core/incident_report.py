@@ -57,7 +57,31 @@ def summarize_incident(report: DiagnosisReport, window: IncidentWindow, service:
         "anomaly_evidence_indexes": anomalies, "unavailable_evidence_indexes": unavailable,
         "stop_reason": reason,
     }
-    summary = f"Current service endpoint health is {current_health}."
+    _update_conclusion(report)
+    if anomalies or unavailable:
+        report["status"] = "undetermined"
+    return report
+
+
+def mark_historical_anomaly(report: DiagnosisReport, evidence_index: int) -> None:
+    incident = report["incident"]
+    anomalies = incident["anomaly_evidence_indexes"]
+    if evidence_index in anomalies:
+        return
+    anomalies.append(evidence_index)
+    anomalies.sort()
+    incident["window_status"] = "anomaly_observed"
+    report["status"] = "undetermined"
+    _update_conclusion(report)
+
+
+def _update_conclusion(report: DiagnosisReport) -> None:
+    incident = report["incident"]
+    service = incident["service"]
+    anomalies = incident["anomaly_evidence_indexes"]
+    incomplete_window = any(index in incident["unavailable_evidence_indexes"]
+                            for index in incident["window_evidence_indexes"])
+    summary = f"Current service endpoint health is {incident['current_health']}."
     if anomalies:
         summary += f" Scoped logs or metrics show an anomaly for {service} in the incident window."
     elif incomplete_window:
@@ -68,6 +92,3 @@ def summarize_incident(report: DiagnosisReport, window: IncidentWindow, service:
         summary += " Some historical sources were unavailable or could not be fully attributed."
     summary += " The evidence describes the service. Request-level attribution requires an exact matching identifier."
     report["conclusion"] = summary
-    if anomalies or unavailable:
-        report["status"] = "undetermined"
-    return report

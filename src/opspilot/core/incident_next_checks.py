@@ -207,10 +207,13 @@ def suggest_incident_checks(report: DiagnosisReport) -> list[NextCheck]:
     if len(checks) < MAX_INCIDENT_NEXT_CHECKS and incident["window_status"] == "anomaly_observed":
         trace_failures, trace = _trace_checks(report, window, historical_indexes, legacy)
         checks.extend(trace_failures)
+        gateway = report.get("gateway_failure_evidence")
+        gateway_index = gateway["evidence_index"] if gateway and gateway["classifications"] else None
         anomalies = list(dict.fromkeys(
             index for index in incident["anomaly_evidence_indexes"]
             if index in historical_indexes and rows[index]["outcome"] == "observed"
-            and (rows[index].get("error_count", 0) > 0 or rows[index].get("threshold_exceeded") is True)
+            and (index == gateway_index or rows[index].get("error_count", 0) > 0
+                 or rows[index].get("threshold_exceeded") is True)
         ))
         if trace is not None:
             checks.append(trace)

@@ -64,12 +64,12 @@ def _gateway_event(
     if isinstance(raw_status, str) and len(raw_status) == 3 and raw_status.isascii() and raw_status.isdecimal():
         raw_status = int(raw_status)
     status = raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
-    if (status is None or status < 500) and level not in SERVICE_LOG_ERROR_LEVELS:
-        return None
     raw_markers = entry.get(signals["marker_field"])
     tokens = raw_markers.split(",") if isinstance(raw_markers, str) and len(raw_markers) <= 512 else []
     markers = list(dict.fromkeys(token.strip() for token in tokens))
     known = [marker for marker in markers if marker in signals["markers"]]
+    if not known and (status is None or status < 500) and level not in SERVICE_LOG_ERROR_LEVELS:
+        return None
     event: GatewayLogEvent = {
         "status": status, "markers": known, "markers_known": bool(known) and known == markers,
         "timestamp_unix_nano": str(stamp), "loki_row": ordinal,

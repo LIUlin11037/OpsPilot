@@ -602,12 +602,15 @@ def _historical_log(
 
         def observe(_: float) -> Evidence:
             log = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))
-            return {**log.inspect_window(window, service, include_trace_candidates=follow_traces), "tool": tool}
+            return {**log.inspect_window(
+                window, service, include_trace_candidates=follow_traces, include_gateway_events=True,
+            ), "tool": tool}
 
         def unavailable(reason: str) -> Evidence:
             return {**LokiConnector(config).unavailable(window, service, reason), "tool": tool}
 
-        return check, WindowRead(tool, source, observe, unavailable, config.timeout_seconds)
+        markers = None if config.gateway_signals is None else config.gateway_signals["markers"]
+        return check, WindowRead(tool, source, observe, unavailable, config.timeout_seconds, gateway_markers=markers)
 
     path = Path(request["log_path"])
     source = path.as_uri()

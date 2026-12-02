@@ -7,6 +7,7 @@ from html import escape
 from typing import cast
 
 from opspilot.core.diagnosis import CheckCondition, Evidence, PlannedCheck, ServiceLogEvidence, ToolCall
+from opspilot.core.gateway_evidence import GatewayFailureEvidence
 from opspilot.core.trace_evidence import IncidentTraceDetails
 from opspilot.incident_comparison import IncidentComparison, IncidentObservation, IndexedWindowEvidence
 from opspilot.report_comparison import (
@@ -477,6 +478,35 @@ def _incident_trace_lines(details: IncidentTraceDetails, evidence: list[Evidence
     return lines
 
 
+def _gateway_failure_lines(gateway: GatewayFailureEvidence) -> list[str]:
+    labels = {
+        "upstream_connect_failure": "Upstream connection failure",
+        "upstream_timeout": "Upstream timeout",
+    }
+    lines = [
+        "", "## Gateway failure evidence", "",
+        f"- **Historical log evidence index** {gateway['evidence_index']}",
+        f"- **Log coverage** {_value(gateway['coverage'])}",
+    ]
+    if gateway["coverage"] == "unavailable":
+        return [*lines, "- The log read did not establish a gateway failure classification."]
+    lines.append(f"- **Logs with unknown classification** {gateway['unknown_count']}")
+    if not gateway["classifications"]:
+        return [*lines, "- No configured failure markers were confirmed in the available log records."]
+    lines.extend([
+        "", "| Classification | Matching log records | Sample UTC time | Loki result row | HTTP | Markers | Trace ID |",
+        "| --- | ---: | --- | ---: | ---: | --- | --- |",
+    ])
+    for category in gateway["classifications"]:
+        for item in category["samples"]:
+            lines.append(
+                f"| {_value(labels.get(category['category'], category['category']))} | {category['count']} | "
+                f"{_value(item['timestamp'])} | {item['loki_row']} | {item['status']} | "
+                f"{_value(item['markers'])} | {_value(item.get('trace_id'))} |"
+            )
+    return lines
+
+
 def render_markdown(report: StoredReport) -> str:
     lines = [
         "# OpsPilot diagnosis report",
@@ -556,6 +586,10 @@ def render_markdown(report: StoredReport) -> str:
             f"- **Incomplete evidence indexes** {_value(incident['unavailable_evidence_indexes'])}",
             f"- **Stop reason** {_value(incident['stop_reason'])}",
         ])
+
+    gateway = report.get("gateway_failure_evidence")
+    if gateway is not None:
+        lines.extend(_gateway_failure_lines(gateway))
 
     incident_traces = report.get("incident_traces")
     if incident_traces is not None:

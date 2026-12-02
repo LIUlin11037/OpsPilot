@@ -9,7 +9,7 @@ from typing import Annotated, Literal, Protocol, TypedDict, TypeVar
 
 from langgraph.graph import END, START, StateGraph
 
-from opspilot.core.gateway_evidence import GatewayLogEvent, GatewaySignals
+from opspilot.core.gateway_evidence import GatewayFailureEvidence, GatewayLogEvent, GatewaySignals
 from opspilot.core.incident_report import IncidentDetails
 from opspilot.core.metrics import MetricRead
 from opspilot.core.trace_evidence import (
@@ -402,6 +402,7 @@ class DiagnosisReport(DiagnosisReportFields, total=False):
     planned_checks: list[PlannedCheck]
     investigation: InvestigationDetails
     incident: IncidentDetails
+    gateway_failure_evidence: GatewayFailureEvidence
     request_trace: RequestTraceSummary
     incident_traces: IncidentTraceDetails
     previous_task_id: str
