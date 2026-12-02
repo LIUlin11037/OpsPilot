@@ -8,7 +8,8 @@ from opspilot.core.diagnosis import DiagnosisStatus, Evidence, HealthEvidence, M
 from opspilot.core.gateway_evidence import GATEWAY_FAILURE_CATEGORIES, GatewayFailureEvidence
 from opspilot.core.incident_report import IncidentDetails
 from opspilot.core.incident_window import timestamp_parts
-from opspilot.core.trace_evidence import FollowedRequest, TraceLogCandidate, normalize_trace_id
+from opspilot.core.service_calls import cyclic_span_ids, summarize_service_calls
+from opspilot.core.trace_evidence import FollowedRequest, TraceLogCandidate, TraceSpan, normalize_trace_id
 from opspilot.task_store import StoredReport
 
 
@@ -129,6 +130,23 @@ def _trace_entry(report: StoredReport, followup: FollowedRequest, candidate: Tra
             raise ValueError(f"Task {report['task_id']} has trace error references outside its spans.")
         for index in spans:
             _trace_evidence(report, index, trace_id, span=True)
+        if "service_calls" in trace:
+            try:
+                indexed = [(index, cast(TraceSpan, _at(report, index))) for index in trace["span_evidence_indexes"]]
+                parents = {span["span_id"]: span["parent_span_id"] for _, span in indexed}
+                disputed = set(trace.get("conflicted_receiver_parent_span_ids", []))
+                clients = {span["span_id"] for _, span in indexed if span["kind"] == "client"}
+                saved = trace["service_calls"]
+                refs = ("caller_evidence_index", "downstream_evidence_index", "caller_context_evidence_index")
+                if (
+                    len(indexed) != len(parents) or lookup["span_count"] != len(indexed)
+                    or not disputed <= clients or (disputed and "conflicting_span_id" not in trace["gaps"])
+                    or any(type(call[ref]) is not int for call in saved["calls"] for ref in refs if call[ref] is not None)
+                    or saved != summarize_service_calls(indexed, cyclic_span_ids(parents), disputed)
+                ):
+                    raise ValueError("The computed service calls disagree with the stored references.")
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f"Task {report['task_id']} has invalid service call evidence for {trace_id}.") from error
     elif lookup_index is not None or "skipped_reason" not in followup:
         raise ValueError(f"Task {report['task_id']} has an invalid skipped trace follow-up.")
     return {"candidate": candidate, "followup": followup, "lookup_reason": reason}

@@ -6,6 +6,7 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from opspilot.core.diagnosis import DiagnosisReport, Evidence, ToolCall, measure_tool_call, suggest_next_checks
+from opspilot.core.service_calls import cyclic_span_ids, summarize_service_calls
 from opspilot.core.trace_evidence import (
     RequestSpanEvidence,
     RequestTraceRead,
@@ -23,7 +24,7 @@ class _RequestTraceState(TypedDict, total=False):
     report: DiagnosisReport
 
 
-def _matching_spans(read: RequestTraceRead, trace_id: str, gaps: set[str]) -> list[TraceSpan]:
+def _matching_spans(read: RequestTraceRead, trace_id: str, gaps: set[str]) -> tuple[list[TraceSpan], set[str]]:
     by_id: dict[str, TraceSpan] = {}
     conflicts: set[str] = set()
     for span in read["spans"]:
@@ -38,31 +39,24 @@ def _matching_spans(read: RequestTraceRead, trace_id: str, gaps: set[str]) -> li
         gaps.add("conflicting_span_id")
         for span_id in conflicts:
             del by_id[span_id]
-    return sorted(by_id.values(), key=lambda item: (
+    disputed_receivers = {
+        parent for span in read["spans"]
+        if span["trace_id"] == trace_id and span["span_id"] in conflicts and span["kind"] == "server"
+        and (parent := span["parent_span_id"]) is not None and parent in by_id and by_id[parent]["kind"] == "client"
+    }
+    ordered = sorted(by_id.values(), key=lambda item: (
         item["start_time_unix_nano"] is None, item["start_time_unix_nano"] or 0, item["span_id"],
     ))
+    return ordered, disputed_receivers
 
 
-def _cyclic_spans(parents: dict[str, str | None]) -> set[str]:
-    checked: set[str] = set()
-    loops: set[str] = set()
-    for span_id in parents:
-        cursor: str | None = span_id
-        path: dict[str, int] = {}
-        while cursor is not None and cursor in parents and cursor not in checked and cursor not in path:
-            path[cursor] = len(path)
-            cursor = parents[cursor]
-        if cursor is not None and cursor in path:
-            loops.update(list(path)[path[cursor]:])
-        checked.update(path)
-    return loops
-
-
-def _summarize(trace_id: str, read: RequestTraceRead, spans: list[TraceSpan], gaps: set[str]) -> RequestTraceSummary:
+def _summarize(
+    trace_id: str, read: RequestTraceRead, spans: list[TraceSpan], gaps: set[str], disputed_receivers: set[str],
+) -> RequestTraceSummary:
     parents = {span["span_id"]: span["parent_span_id"] for span in spans}
     errors = {span["span_id"] for span in spans if span["status"] == "error"}
     missing = {parent for parent in parents.values() if parent is not None and parent not in parents}
-    cyclic = _cyclic_spans(parents)
+    cyclic = cyclic_span_ids(parents)
     if missing:
         gaps.add("missing_parent")
     if cyclic:
@@ -90,12 +84,18 @@ def _summarize(trace_id: str, read: RequestTraceRead, spans: list[TraceSpan], ga
         coverage = "incomplete" if gaps else "linked"
     else:
         coverage = "unavailable" if gaps else "not_found"
-    return {
+    summary: RequestTraceSummary = {
         "trace_id": trace_id, "coverage": coverage, "span_evidence_indexes": list(indexes.values()),
         "leaf_error_evidence_indexes": sorted(indexes[span_id] for span_id in errors - upstream),
         "upstream_error_evidence_indexes": sorted(indexes[span_id] for span_id in upstream),
         "missing_parent_span_ids": sorted(missing), "gaps": sorted(gaps),
     }
+    if disputed_receivers:
+        summary["conflicted_receiver_parent_span_ids"] = sorted(disputed_receivers)
+    service_calls = summarize_service_calls(list(enumerate(spans, start=1)), cyclic, disputed_receivers)
+    if service_calls is not None:
+        summary["service_calls"] = service_calls
+    return summary
 
 
 def _conclusion(summary: RequestTraceSummary) -> str:
@@ -127,8 +127,8 @@ def build_request_trace_report(
 ) -> DiagnosisReport:
     trace_id = normalize_trace_id(trace_id)
     gaps = set(read["gaps"])
-    spans = _matching_spans(read, trace_id, gaps)
-    summary = _summarize(trace_id, read, spans, gaps)
+    spans, disputed_receivers = _matching_spans(read, trace_id, gaps)
+    summary = _summarize(trace_id, read, spans, gaps, disputed_receivers)
     lookup: TraceLookupEvidence = {
         "tool": "inspect_request_trace", "outcome": read["outcome"], "source": read["source"],
         "observed_at": read["observed_at"], "trace_id": trace_id, "span_count": len(spans),

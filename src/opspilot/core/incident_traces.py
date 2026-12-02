@@ -25,12 +25,28 @@ class IncidentTraceTool:
 
 
 def _shift_trace(summary: RequestTraceSummary, offset: int) -> RequestTraceSummary:
-    return {
+    shifted: RequestTraceSummary = {
         **summary,
         "span_evidence_indexes": [offset + index for index in summary["span_evidence_indexes"]],
         "leaf_error_evidence_indexes": [offset + index for index in summary["leaf_error_evidence_indexes"]],
         "upstream_error_evidence_indexes": [offset + index for index in summary["upstream_error_evidence_indexes"]],
     }
+    if "service_calls" in summary:
+        calls = summary["service_calls"]
+        shifted["service_calls"] = {
+            "omitted_count": calls["omitted_count"],
+            "calls": [{
+                **call,
+                "caller_evidence_index": call["caller_evidence_index"] + offset,
+                "downstream_evidence_index": (
+                    downstream + offset if (downstream := call["downstream_evidence_index"]) is not None else None
+                ),
+                "caller_context_evidence_index": (
+                    context + offset if (context := call["caller_context_evidence_index"]) is not None else None
+                ),
+            } for call in calls["calls"]],
+        }
+    return shifted
 
 
 def attach_incident_traces(
