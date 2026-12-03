@@ -25,6 +25,8 @@ Copy-Item examples/http-target.json $target
 
 先核对 `scope.service_url` 和 `checks` 中的来源是否都在授权范围内。预览只读取本地配置，可以在目标暂时不可访问时运行。任何配置错误都应先修正，再开始采集。
 
+首次接入时，可以在正式诊断前用 `check-target --config` 检查健康端点是否可读。配置了指标、日志或 Jaeger 时，可指定样本时间窗及已知 Trace ID，分别检查各来源。 [预检使用指南](v3.3-target-preflight.md)
+
 ## 执行并回读
 
 ```powershell

@@ -298,6 +298,8 @@ HAProxy 隔离验收演示了如何用原生终止标记配置相同的诊断流
 
 如果日志已是 JSON，可以通过 `loki.json_fields` 声明级别、Trace ID、HTTP 状态和错误码的位置。历史调查和下游补查可以使用各自的字段布局。 [原生日志配置示例](docs/v3.2-loki-json-fields.md)
 
+首次接入时，可先运行 `check-target`，核对目标探针、指标、日志和追踪是否可读，以及样本是否覆盖预期范围。预检结果直接输出。 [接入预检与验收](docs/v3.3-target-preflight.md)
+
 ## 只读查询 Prometheus 指标
 
 HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p95 延迟，恢复后可显式复查并按任务 ID 对比。[配置与隔离验收](docs/v1.1-prometheus.md)
