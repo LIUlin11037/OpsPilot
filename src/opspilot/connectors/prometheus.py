@@ -119,6 +119,7 @@ class PrometheusConnector:
         }
         if window is not None:
             result["evaluation_start"] = _timestamp(start)
+            result["expected_sample_count"] = (end - start) // step + 1
         params = {
             "query": expression, "start": start, "end": end, "step": step,
             "timeout": f"{max(1, int(timeout * 1000))}ms", "limit": _SERIES_LIMIT,
@@ -129,13 +130,20 @@ class PrometheusConnector:
             payload = self._query_range(params, timeout)
             samples = _samples(payload, start, end, step, query.unit)
             result["sample_count"] = len(samples)
+            if window is not None:
+                result["metric_coverage_complete"] = (
+                    len(samples) == result["expected_sample_count"]
+                    and all(stamp == start + index * step for index, (stamp, _) in enumerate(samples))
+                )
             if not samples:
                 raise _QueryFailure("no_data")
             latest_time, latest_value = samples[-1]
             result["latest_sample_at"] = _timestamp(latest_time)
-            if latest_time < end - 2 * step:
+            if window is None and latest_time < end - 2 * step:
                 raise _QueryFailure("stale_samples")
             result.update(outcome="observed", latest_value=latest_value, peak_value=max(value for _, value in samples))
+            if result.get("metric_coverage_complete") is False:
+                result["reason"] = "incomplete_metric_coverage"
         except TimeoutError:
             result.update(outcome="timeout", reason="request_timeout")
         except _QueryFailure as error:

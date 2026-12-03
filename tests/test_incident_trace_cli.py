@@ -27,9 +27,10 @@ def respond(path):
     if path == "/ready":
         return 200, b""
     if path.startswith("/api/v1/query_range?"):
-        end = int(parse_qs(urlsplit(path).query)["end"][0])
+        params = parse_qs(urlsplit(path).query)
+        start, end, step = (int(params[key][0]) for key in ("start", "end", "step"))
         return 200, json.dumps({"status": "success", "data": {
-            "resultType": "matrix", "result": [{"values": [[end, "0.5"]]}],
+            "resultType": "matrix", "result": [{"values": [[stamp, "0.5"] for stamp in range(start, end + 1, step)]}],
         }}).encode()
     if path == f"/api/v3/traces/{B}":
         return 404, b'{"error":{"httpCode":404,"message":"No traces found"}}'

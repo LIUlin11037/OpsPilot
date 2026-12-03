@@ -287,7 +287,7 @@ def _add_gateway_evidence(
 
 
 def _covers_scope(item: Mapping[str, object], service: str, bounds: WindowBounds) -> bool:
-    if item.get("service") != service or item.get("unscoped_entries", 0):
+    if item.get("service") != service or item.get("unscoped_entries", 0) or item.get("metric_coverage_complete") is False:
         return False
     if item.get("log_backend") == "loki" and (
         item.get("scope_complete") is not True or not item.get("service_label") or "tenant" not in item

@@ -33,7 +33,7 @@ def summarize_incident(report: DiagnosisReport, window: IncidentWindow, service:
     unavailable = [
         index for index, item in enumerate(evidence)
         if item["outcome"] != "observed" or item.get("unscoped_entries", 0) > 0
-        or item.get("scope_complete") is False
+        or item.get("scope_complete") is False or item.get("metric_coverage_complete") is False
     ]
     anomalies = [
         index for index in window_indexes if evidence[index]["outcome"] == "observed"

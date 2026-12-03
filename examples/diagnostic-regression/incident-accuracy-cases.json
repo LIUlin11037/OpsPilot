@@ -12,10 +12,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.02"
-          ]
+          [-30, "0.02"],
+          [-25, "0.02"],
+          [-20, "0.02"],
+          [-15, "0.02"],
+          [-10, "0.02"],
+          [-5, "0.02"],
+          [0, "0.02"]
         ]
       },
       "loki": {
@@ -32,7 +35,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 0, "error_count": 0, "received_entries": 0, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [],
       "unavailable_sources": [],
@@ -52,10 +55,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.5"
-          ]
+          [-30, "0.5"],
+          [-25, "0.5"],
+          [-20, "0.5"],
+          [-15, "0.5"],
+          [-10, "0.5"],
+          [-5, "0.5"],
+          [0, "0.5"]
         ]
       },
       "loki": {
@@ -100,7 +106,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "unhealthy", "http_status": 503},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": true, "peak_value": 0.5, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": true, "peak_value": 0.5, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [
         "logs",
@@ -166,10 +172,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.5"
-          ]
+          [-30, "0.5"],
+          [-25, "0.5"],
+          [-20, "0.5"],
+          [-15, "0.5"],
+          [-10, "0.5"],
+          [-5, "0.5"],
+          [0, "0.5"]
         ]
       },
       "loki": {
@@ -213,7 +222,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": true, "peak_value": 0.5, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": true, "peak_value": 0.5, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [
         "logs",
@@ -285,10 +294,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.02"
-          ]
+          [-30, "0.02"],
+          [-25, "0.02"],
+          [-20, "0.02"],
+          [-15, "0.02"],
+          [-10, "0.02"],
+          [-5, "0.02"],
+          [0, "0.02"]
         ]
       },
       "loki": {
@@ -322,7 +334,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": false, "matched_entries": 1, "error_count": 0, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": true, "log_gaps": ["entry_limit"]},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [],
       "unavailable_sources": [
@@ -344,10 +356,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.02"
-          ]
+          [-30, "0.02"],
+          [-25, "0.02"],
+          [-20, "0.02"],
+          [-15, "0.02"],
+          [-10, "0.02"],
+          [-5, "0.02"],
+          [0, "0.02"]
         ]
       },
       "loki": {
@@ -395,7 +410,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": false, "matched_entries": 1, "error_count": 0, "received_entries": 4, "out_of_scope_entries": 3, "invalid_entries": 0, "truncated": false, "log_gaps": ["out_of_scope_log_record"]},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [],
       "unavailable_sources": [
@@ -417,10 +432,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.02"
-          ]
+          [-30, "0.02"],
+          [-25, "0.02"],
+          [-20, "0.02"],
+          [-15, "0.02"],
+          [-10, "0.02"],
+          [-5, "0.02"],
+          [0, "0.02"]
         ]
       },
       "loki": {
@@ -465,7 +483,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [
         "logs"
@@ -487,10 +505,13 @@
       ],
       "metrics": {
         "error_rate": [
-          [
-            0,
-            "0.02"
-          ]
+          [-30, "0.02"],
+          [-25, "0.02"],
+          [-20, "0.02"],
+          [-15, "0.02"],
+          [-10, "0.02"],
+          [-5, "0.02"],
+          [0, "0.02"]
         ]
       },
       "loki": {
@@ -534,7 +555,7 @@
       "observations": {
         "http": {"outcome": "observed", "health": "healthy", "http_status": 200},
         "logs": {"log_backend": "loki", "outcome": "observed", "scope_complete": true, "matched_entries": 2, "error_count": 1, "received_entries": 2, "out_of_scope_entries": 0, "invalid_entries": 0, "truncated": false, "log_gaps": []},
-        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 1}
+        "metric:error_rate": {"outcome": "observed", "threshold_exceeded": false, "peak_value": 0.02, "sample_count": 7, "expected_sample_count": 7, "metric_coverage_complete": true}
       },
       "anomaly_sources": [
         "logs"

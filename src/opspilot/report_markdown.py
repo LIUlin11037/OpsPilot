@@ -130,6 +130,8 @@ _EVIDENCE_FIELDS = {
     "threshold": "Threshold",
     "threshold_exceeded": "Threshold exceeded",
     "sample_count": "Samples",
+    "expected_sample_count": "Expected evaluation points",
+    "metric_coverage_complete": "Complete metric coverage",
     "latest_sample_at": "Latest sample at",
     "latest_value": "Latest value",
     "peak_value": "Peak value",

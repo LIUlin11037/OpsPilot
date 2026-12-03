@@ -59,7 +59,7 @@ def test_static_preview_and_bounded_live_reads_leave_no_database(tmp_path, proce
         assert [item["status"] for item in actual.values()] == ["readable"] * 4
         assert actual["http"]["observations"] == {"health": "healthy", "http_status": 200}
         assert actual["loki"]["observations"]["matched_entries"] == 1
-        assert actual["prometheus.error_rate"]["observations"]["sample_count"] == 1
+        assert actual["prometheus.error_rate"]["observations"]["sample_count"] == 7
         assert actual["jaeger"]["observations"]["span_count"] == 2
         assert [urlsplit(path).path for path in requests] == [READY, METRICS, LOGS, f"/api/v3/traces/{A}"]
         assert parse_qs(urlsplit(requests[2]).query)["limit"] == ["13"]

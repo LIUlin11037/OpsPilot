@@ -50,6 +50,7 @@ _HINTS = {
     "unexpected_health_status": "Check that {field} points to the intended health endpoint.",
     "no_data": "Check the service, metric name and sample times for {field}.",
     "stale_samples": "Check the latest scrape and the evaluation window for {field}.",
+    "incomplete_metric_coverage": "Check the missing evaluation points in the selected window for {field}.",
     "no_matching_logs": "Check the service selector and choose a window with known logs for {field}.",
     "trace_not_found": "Check the supplied Trace ID and retention for {field}.",
     "invalid_log_record": "Check the JSON format and level field for {field}.",
@@ -69,6 +70,7 @@ _OBSERVATION_FIELDS = (
     "health", "http_status", "sample_count", "latest_sample_at", "matched_entries", "unscoped_entries", "invalid_entries",
     "received_entries", "out_of_scope_entries", "error_count", "status_match_count",
     "json_field_counts",
+    "expected_sample_count", "metric_coverage_complete", "peak_value", "latest_value",
 )
 
 
@@ -98,7 +100,7 @@ def _observe(result: CheckResult, evidence: Mapping[str, object]) -> None:
     observed = evidence["outcome"] == "observed"
     if reason in ("no_data", "trace_not_found"):
         result["status"] = "empty"
-    elif reason in ("stale_samples", "partial_response") or spans and (gaps or not observed):
+    elif reason in ("stale_samples", "partial_response", "incomplete_metric_coverage") or spans and (gaps or not observed):
         result["status"] = "partial"
         reason = reason or "trace_coverage_gap"
     elif not observed:
