@@ -302,6 +302,8 @@ HAProxy 隔离验收演示了如何用原生终止标记配置相同的诊断流
 
 已有历史故障报告时，可用 `continue-incident` 按已确认的下游错误续查 Loki。指定允许查询的服务、读取次数和时间上限，先预览，再按续查任务 ID 回读每次尝试与停止原因。 [按证据续查](docs/v3.4-evidence-followup.md)
 
+v3.5 用首次接入的 Spring PetClinic Microservices 验证了预检、故障调查、按证据续查、恢复对比和离线交接。独立验收在交接就绪后 3 分 33.83 秒读到首份故障报告。 [验收与复现](docs/v3.5-petclinic-acceptance.md)
+
 ## 只读查询 Prometheus 指标
 
 HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p95 延迟，恢复后可显式复查并按任务 ID 对比。[配置与隔离验收](docs/v1.1-prometheus.md)
