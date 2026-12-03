@@ -14,7 +14,7 @@ from opspilot.core.diagnosis import (
     SkippedCheck,
     TargetTraceSummary,
 )
-from opspilot.task_store import StoredReport
+from opspilot.task_store import StoredReport, requested_message_id
 
 ComparisonValue = str | int | None
 
@@ -309,8 +309,8 @@ def _message_processing_observation(
 
 
 def _compare_message_processing(before: StoredReport, after: StoredReport) -> MessageProcessingComparison:
-    message_id = before.get("requested_message_id")
-    if not message_id or message_id != after.get("requested_message_id"):
+    message_id = requested_message_id(before)
+    if not message_id or message_id != requested_message_id(after):
         raise ValueError("Both reports must request the same exact message ID with --message-id.")
     source, previous = _message_processing_observation(before, message_id)
     after_source, current = _message_processing_observation(after, message_id)

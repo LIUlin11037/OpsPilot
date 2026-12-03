@@ -29,6 +29,17 @@ class ReportSummary(ReportSummaryFields, total=False):
     requested_message_id: str
 
 
+def requested_message_id(report: DiagnosisReport) -> str | None:
+    if "requested_message_id" in report:
+        return report["requested_message_id"]
+    # Older investigations persisted the explicit request only in the plan.
+    if report.get("routing", {}).get("workflow") == "investigation":
+        value = report.get("planned_scope", {}).get("message_id")
+        if isinstance(value, str):
+            return value
+    return None
+
+
 def open_read_only(database: Path) -> sqlite3.Connection:
     database_uri = f"{database.resolve().as_uri()}?mode=ro"
     return sqlite3.connect(database_uri, uri=True)
@@ -122,7 +133,7 @@ def list_reports(
         )
         for task_id, payload in rows:
             report: DiagnosisReport = json.loads(payload)
-            if message_id is not None and report.get("requested_message_id") != message_id:
+            if message_id is not None and requested_message_id(report) != message_id:
                 continue
             summary: ReportSummary = {
                 "task_id": task_id, "question": report["question"], "status": report["status"],

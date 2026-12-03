@@ -10,6 +10,7 @@ import pytest
 
 from opspilot.core import investigation
 from opspilot.core.investigation import InvestigationTool, run_investigation
+from opspilot.task_store import save_report
 
 QUESTION = "Why is this operation delayed?"
 STAMP = "2026-11-24T09:00:00Z"
@@ -100,6 +101,64 @@ def test_investigation_cli_same_question_drives_two_paths_and_saves_report(proce
         markdown = _cli(directory, "report", fault["task_id"], "--format", "markdown").stdout
         assert "## Investigation" in markdown
         assert "**Different signals (evidence indexes)** 1, 2" in markdown
+
+
+def test_investigation_message_id_filters_history_and_compares_results(processing_service):
+    result = "failed"
+
+    def reply(path):
+        if path == "/health":
+            return 503, b""
+        if path == QUEUE:
+            return 200, b'{"messages_ready":1,"consumers":1}'
+        assert urlsplit(path).path == "/processing"
+        return 200, json.dumps({
+            "queue": "orders", "vhost": "/", "message_id": MESSAGE, "result": result, "attempted_at": STAMP,
+        }).encode()
+
+    with TemporaryDirectory() as directory, processing_service(reply) as (url, _):
+        base = url.removesuffix("/processing")
+        _config(directory, base, consumer=False)
+        args = ("diagnose-auto", "--config", "target.json", "--workflow", "investigation", "--message-id", MESSAGE)
+        before = json.loads(_cli(directory, *args, QUESTION).stdout)
+        result = "succeeded"
+        after = json.loads(_cli(directory, *args, QUESTION).stdout)
+        assert before["requested_message_id"] == after["requested_message_id"] == MESSAGE
+        history = json.loads(_cli(directory, "reports", "--message-id", MESSAGE).stdout)
+        assert [row["task_id"] for row in history] == [after["task_id"], before["task_id"]]
+        comparison = json.loads(_cli(
+            directory, "compare-queue-latest", "--queue-source", f"{base}{QUEUE}", "--message-id", MESSAGE,
+        ).stdout)["message_processing"]
+        assert comparison["before"]["result"] == "failed"
+        assert comparison["after"]["result"] == "succeeded"
+
+
+def test_legacy_investigation_only_recovers_message_id_from_explicit_plan():
+    report = {
+        "question": QUESTION, "status": "undetermined", "conclusion": "", "processing_correlation": None,
+        "routing": {"workflow": "investigation", "matched_terms": []},
+        "planned_scope": {"message_id": MESSAGE},
+        "evidence": [
+            {"tool": "inspect_queue", "source": QUEUE, "observed_at": STAMP, "outcome": "observed",
+             "pending_messages": 1, "sampled_pending_message_ids": [MESSAGE]},
+            {"tool": "inspect_processing", "source": "file:///processing.json", "observed_at": STAMP,
+             "outcome": "observed", "message_id": MESSAGE, "result": "failed"},
+        ],
+    }
+    with TemporaryDirectory() as directory:
+        database = Path(directory) / ".opspilot/reports.sqlite3"
+        before = save_report(database, report)
+        after = save_report(database, report)
+        sampled = save_report(database, {**report, "planned_scope": {}})
+        history = json.loads(_cli(directory, "reports", "--message-id", MESSAGE).stdout)
+        assert [row["task_id"] for row in history] == [after["task_id"], before["task_id"]]
+        comparison = json.loads(_cli(
+            directory, "compare-queue", before["task_id"], after["task_id"], "--include-processing",
+        ).stdout)
+        assert comparison["message_processing"]["message_id"] == MESSAGE
+        rejected = _cli(directory, "compare-queue", before["task_id"], sampled["task_id"],
+                        "--include-processing", expected_code=2)
+        assert "must request the same exact message ID" in rejected.stderr
 
 
 def test_investigation_credentials_failure_preserves_service_and_uses_configured_consumer(processing_service):

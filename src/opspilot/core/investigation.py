@@ -153,7 +153,7 @@ def run_investigation(
         )
         if conflict:
             summary += " Queue registration and consumer endpoint health provide different signals."
-        return {
+        result: DiagnosisReport = {
             "question": question, "status": "no_failure_observed" if healthy else "undetermined",
             "conclusion": summary, "processing_correlation": None,
             "evidence": evidence, "tool_calls": state["tool_calls"], "next_checks": suggest_next_checks(evidence),
@@ -162,6 +162,10 @@ def run_investigation(
                 "elapsed_ms": elapsed_ms, "conflicting_evidence_indexes": conflict,
             },
         }
+
+        if message_id is not None:
+            result["requested_message_id"] = message_id
+        return result
 
     def select(state: _State) -> _State:
         elapsed = perf_counter() - state["started_at"]
