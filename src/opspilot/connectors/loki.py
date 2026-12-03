@@ -71,6 +71,7 @@ class _LogRow:
     trace_id: object
     gateway_event: GatewayLogEvent | None = None
     error_code: str | None = None
+    anomalous_status: int | None = None
 
 
 def _trace_record(row: _LogRow) -> TraceLogRecord:
@@ -92,13 +93,16 @@ def _matches_trace(value: object, trace_id: str) -> bool:
         return False
 
 
+def _http_status(raw_status: object) -> int | None:
+    if isinstance(raw_status, str) and len(raw_status) == 3 and raw_status.isascii() and raw_status.isdecimal():
+        raw_status = int(raw_status)
+    return raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
+
+
 def _gateway_event(
     entry: dict, signals: GatewaySignals, stamp: int, ordinal: int, level: str,
 ) -> GatewayLogEvent | None:
-    raw_status = entry.get(signals["status_field"])
-    if isinstance(raw_status, str) and len(raw_status) == 3 and raw_status.isascii() and raw_status.isdecimal():
-        raw_status = int(raw_status)
-    status = raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
+    status = _http_status(entry.get(signals["status_field"]))
     raw_markers = entry.get(signals["marker_field"])
     tokens = raw_markers.split(",") if isinstance(raw_markers, str) and len(raw_markers) <= 512 else []
     markers = list(dict.fromkeys(token.strip() for token in tokens))
@@ -143,6 +147,8 @@ def _select_traces(rows: list[_LogRow]) -> TraceLogSelection:
             "trace_id": trace_id, "timestamp": _timestamp(row.stamp), "level": row.level,
             "timestamp_unix_nano": str(row.stamp), "loki_row": row.ordinal,
         })
+        if row.anomalous_status is not None:
+            selection["candidates"][-1]["http_status"] = row.anomalous_status
     return selection
 
 
@@ -175,6 +181,7 @@ def _parse_rows(
         raise ValueError
 
     signals = config.gateway_signals if include_gateway_events else None
+    status_codes = config.anomaly_status_codes if trace_id is None else None
     rows: list[_LogRow] = []
     invalid = out_of_scope = ordinal = malformed = 0
     for scope, value in _stream_rows(data["result"], config.service_label, service):
@@ -212,7 +219,9 @@ def _parse_rows(
         code = entry.get("error_code") if trace_id is not None else None
         error_code = code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None
         event = None if signals is None else _gateway_event(entry, signals, stamp, ordinal, level)
-        rows.append(_LogRow(stamp, ordinal, level, entry_trace, event, error_code))
+        status = _http_status(entry.get("status_code")) if status_codes else None
+        rows.append(_LogRow(stamp, ordinal, level, entry_trace, event, error_code,
+                            status if status_codes and status in status_codes else None))
 
     rows.sort(key=lambda row: (-row.stamp, row.ordinal))
     retained = rows[:config.max_entries]
@@ -232,8 +241,12 @@ def _parse_rows(
     )
     if malformed:
         result["malformed_streams"] = malformed
+    if status_codes:
+        result["status_match_count"] = sum(row.anomalous_status is not None for row in retained)
     if include_trace_candidates:
-        result["trace_candidates"] = _select_traces(errors)
+        result["trace_candidates"] = _select_traces([
+            row for row in retained if row.level in SERVICE_LOG_ERROR_LEVELS or row.anomalous_status is not None
+        ])
     if signals is not None:
         result["gateway_log_events"] = [row.gateway_event for row in retained if row.gateway_event is not None]
     if trace_id is not None:
@@ -259,14 +272,19 @@ class LokiConnector:
         )
         return f'{selector} | line_format `{projection}` | __error__="" |= `{{"trace_id":` | keep {self.config.service_label}'
 
-    def unavailable(self, window: IncidentWindow, service: str, reason: str) -> ServiceLogRead:
-        return {
+    def unavailable(
+        self, window: IncidentWindow, service: str, reason: str, *, include_status_rule: bool = True,
+    ) -> ServiceLogRead:
+        result: ServiceLogRead = {
             "source": self.config.endpoint, "observed_at": datetime.now(timezone.utc).isoformat(),
             "window_start": window.start.isoformat(), "window_end": window.end.isoformat(), "service": service,
             "log_backend": "loki", "service_label": self.config.service_label, "tenant": self.config.tenant,
             "scope_complete": False, "outcome": "timeout" if reason == "request_timeout" else "missing",
             "reason": reason,
         }
+        if include_status_rule and self.config.anomaly_status_codes is not None:
+            result["anomaly_status_codes"] = self.config.anomaly_status_codes
+        return result
 
     def _get(self, params: dict[str, str | int], body: bytearray) -> int:
         url = urlsplit(self.config.endpoint)
@@ -323,22 +341,23 @@ class LokiConnector:
         }
         body = bytearray()
         status = None
+        include_status_rule = trace_id is None
         try:
             status = self._get(params, body)
             if status != 200:
                 raise _LokiReadError(_HTTP_ERRORS.get(status, "unexpected_http_status"))
         except TimeoutError:
-            return self.unavailable(window, service, "request_timeout")
+            return self.unavailable(window, service, "request_timeout", include_status_rule=include_status_rule)
         except (OSError, HTTPException):
-            return self.unavailable(window, service, "transport_error")
+            return self.unavailable(window, service, "transport_error", include_status_rule=include_status_rule)
         except (ValueError, _LokiReadError) as error:
             reason = str(error) if isinstance(error, _LokiReadError) else "invalid_request"
-            result = self.unavailable(window, service, reason)
+            result = self.unavailable(window, service, reason, include_status_rule=include_status_rule)
             if status is not None:
                 result["http_status"] = status
             return result
 
-        result = self.unavailable(window, service, "invalid_response")
+        result = self.unavailable(window, service, "invalid_response", include_status_rule=include_status_rule)
         result["http_status"] = status
         try:
             _parse_rows(result, body, self.config, service, start, end, include_trace_candidates, include_gateway_events, trace_id)

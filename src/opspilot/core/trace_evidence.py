@@ -110,6 +110,7 @@ class TraceLogCandidate(_TraceLogCandidateFields, total=False):
     line_number: int
     loki_row: int
     timestamp_unix_nano: str
+    http_status: int
 
 
 class TraceLogSelection(TypedDict):

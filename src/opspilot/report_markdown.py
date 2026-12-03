@@ -62,6 +62,7 @@ _PLAN_CONDITIONS = {
     "queue_activity_or_unavailable": "Queue activity observed or queue read unavailable",
     "exact_message_after_service_issue": "Exact message ID supplied and service unhealthy or unknown",
     "scoped_error_trace_id": "Distinct Trace ID in a scoped error log",
+    "scoped_anomaly_trace_id": "Distinct Trace ID in a scoped error log or matching HTTP status record",
 }
 _INVESTIGATION_REASONS = {
     "configured_service": "Configured starting endpoint",
@@ -104,6 +105,8 @@ _WINDOW_LIMITATIONS = {
 _EVIDENCE_FIELDS = {
     "health": "Health",
     "error_count": "Error-level entries",
+    "anomaly_status_codes": "Configured HTTP anomaly statuses",
+    "status_match_count": "Entries matching configured HTTP statuses",
     "window_start": "Window start",
     "window_end": "Window end",
     "evaluation_start": "First metric evaluation time",
@@ -351,7 +354,7 @@ def _planned_check_lines(checks: list[PlannedCheck], calls: list[ToolCall] | Non
                 configured_sources[sources[0]] = check["count"]
             for source, count in configured_sources.items():
                 recorded = recorded_sources[tool, source] if calls is not None and tool not in unscoped_tools else None
-                if calls is not None and check["when"] == "scoped_error_trace_id":
+                if calls is not None and check["when"] in ("scoped_error_trace_id", "scoped_anomaly_trace_id"):
                     recorded = recorded_counts[tool]
                 lines.append(f"| {_value(tool)} | {_value(source)} | {condition} | {count} | {_value(recorded)} |")
         else:
@@ -556,23 +559,29 @@ def _incident_trace_lines(details: IncidentTraceDetails, evidence: list[Evidence
     selection = cast(ServiceLogEvidence, evidence[index]).get("trace_candidates")
     if selection is None:
         return lines
+    status_codes = evidence[index].get("anomaly_status_codes")
+    missing_label = "Anomaly rows without an ID" if status_codes else "Error rows without an ID"
     lines.extend([
-        f"- **Error rows without an ID** {selection['missing_ids']}",
+        f"- **{missing_label}** {selection['missing_ids']}",
         f"- **Invalid IDs** {selection['invalid_ids']}",
         f"- **Duplicate rows** {selection['duplicate_rows']}",
         f"- **Distinct IDs beyond the limit** {selection['over_limit']}",
     ])
     if details["followups"]:
         location = "Loki result row" if evidence[index].get("log_backend") == "loki" else "Log line"
+        time_label = "Log time and signal" if status_codes else "Error time"
         lines.extend([
-            "", f"| Trace ID | {location} | Error time | Lookup index | Span indexes | Error indexes | Upstream error indexes | Coverage or skip | Gaps |",
+            "", f"| Trace ID | {location} | {time_label} | Lookup index | Span indexes | Error indexes | Upstream error indexes | Coverage or skip | Gaps |",
             "| --- | ---: | --- | ---: | --- | --- | --- | --- | --- |",
         ])
     for followup in details["followups"]:
         candidate = selection["candidates"][followup["candidate_index"]]
         trace = followup.get("trace")
         row = candidate.get("loki_row", candidate.get("line_number"))
-        prefix = f"| {_value(candidate['trace_id'])} | {_value(row)} | {_value(candidate['timestamp'])} |"
+        observation = _value(candidate['timestamp'])
+        if "http_status" in candidate:
+            observation += f" · {_value(candidate['level'])}, HTTP {_value(candidate['http_status'])}"
+        prefix = f"| {_value(candidate['trace_id'])} | {_value(row)} | {observation} |"
         if trace is None:
             lines.append(f"{prefix} | | | | {_value(followup['skipped_reason'])} | |")
             continue

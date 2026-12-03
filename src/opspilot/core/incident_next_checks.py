@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 from typing import TypeVar, cast
 
 from opspilot.core.diagnosis import (
-    SERVICE_LOG_ERROR_LEVELS, DiagnosisReport, Evidence, NextCheck, NextCheckAction, NextCheckScope,
-    ServiceLogEvidence, suggest_next_checks,
+    DiagnosisReport, Evidence, NextCheck, NextCheckAction, NextCheckScope,
+    ServiceLogEvidence, is_anomalous_trace_candidate, suggest_next_checks,
 )
 from opspilot.core.incident_window import timestamp_parts
 from opspilot.core.trace_evidence import TraceLogCandidate, normalize_trace_id
@@ -93,7 +93,7 @@ def _trace_checks(
     log_index = cast(int, details["log_evidence_index"])
     rows = report["evidence"]
     log = cast(ServiceLogEvidence, rows[log_index])
-    if log["tool"] != "inspect_service_log" or log["outcome"] != "observed" or log.get("error_count", 0) <= 0:
+    if log["tool"] != "inspect_service_log" or log["outcome"] != "observed":
         return [], None
     candidates = log.get("trace_candidates", {}).get("candidates", [])
     failures: dict[tuple[NextCheckAction, str], NextCheck] = {}
@@ -104,7 +104,7 @@ def _trace_checks(
         lookup_index = followup.get("lookup_evidence_index")
         lookup = _at(rows, lookup_index)
         trace = followup.get("trace")
-        if not candidate or not lookup or not trace or candidate.get("level") not in SERVICE_LOG_ERROR_LEVELS:
+        if not candidate or not lookup or not trace or not is_anomalous_trace_candidate(candidate, log):
             continue
         trace_id = candidate["trace_id"]
         try:
@@ -212,7 +212,7 @@ def suggest_incident_checks(report: DiagnosisReport) -> list[NextCheck]:
         anomalies = list(dict.fromkeys(
             index for index in incident["anomaly_evidence_indexes"]
             if index in historical_indexes and rows[index]["outcome"] == "observed"
-            and (index == gateway_index or rows[index].get("error_count", 0) > 0
+            and (index == gateway_index or rows[index].get("error_count", 0) > 0 or rows[index].get("status_match_count", 0) > 0
                  or rows[index].get("threshold_exceeded") is True)
         ))
         if trace is not None:

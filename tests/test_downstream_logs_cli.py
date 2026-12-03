@@ -36,6 +36,33 @@ def command(folder, url):
     return ("--loki-config", str(path), "--evidence-index", "5")
 
 
+def test_saved_configured_status_can_scope_a_downstream_check(tmp_path):
+    report = historical()
+    log = report["evidence"][1]
+    log.update(log_backend="loki", anomaly_status_codes=[422], status_match_count=1, matched_entries=1, received_entries=1)
+    candidate = log["trace_candidates"]["candidates"][0]
+    candidate.update(level="INFO", http_status=422, loki_row=1, timestamp_unix_nano=str(START))
+    scope, _ = resolve_downstream_log_scope(save_report(tmp_path / "allowed.db", report), 5)
+    assert scope["trace_id"] == TRACE_ID
+
+
+@pytest.mark.parametrize("problem", ["wrong_status_rule", "no_retained_rows", "missing_nanosecond_locator"])
+def test_saved_status_candidate_requires_retained_and_scoped_log(tmp_path, problem):
+    report = historical()
+    log = report["evidence"][1]
+    log.update(log_backend="loki", anomaly_status_codes=[422], status_match_count=1, matched_entries=1, received_entries=1)
+    candidate = log["trace_candidates"]["candidates"][0]
+    candidate.update(level="INFO", http_status=422, loki_row=1, timestamp_unix_nano=str(START))
+    if problem == "wrong_status_rule":
+        log["anomaly_status_codes"] = [403]
+    elif problem == "no_retained_rows":
+        log["matched_entries"] = 0
+    else:
+        del candidate["timestamp_unix_nano"]
+    with pytest.raises(ValueError, match="invalid downstream evidence"):
+        resolve_downstream_log_scope(save_report(tmp_path / "rejected.db", report), 5)
+
+
 @pytest.mark.parametrize(("case", "expected", "count"), [
     ("matched", "matched", 1), ("empty", "no_matches", 0), ("partial", "partial", 1),
     ("403", "unavailable", 0), ("timeout", "unavailable", 0),

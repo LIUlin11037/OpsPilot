@@ -4,8 +4,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from opspilot.core.diagnosis import (
-    SERVICE_LOG_ERROR_LEVELS, DiagnosisReport, DownstreamLogResult, DownstreamLogScope, ServiceLogEvidence, ServiceLogRead,
-    measure_tool_call, tool_call_from_evidence,
+    DiagnosisReport, DownstreamLogResult, DownstreamLogScope, ServiceLogEvidence, ServiceLogRead,
+    is_anomalous_trace_candidate, measure_tool_call, tool_call_from_evidence,
 )
 from opspilot.core.incident_window import IncidentWindow, parse_incident_window, timestamp_parts
 from opspilot.core.trace_evidence import TraceLogCandidate, normalize_trace_id
@@ -72,10 +72,10 @@ def resolve_downstream_log_scope(report: StoredReport, index: int) -> tuple[Down
                     if call["outcome"] == "downstream_error_recorded" and call["downstream_evidence_index"] == index:
                         if (
                             normalize_trace_id(candidate["trace_id"]) != candidate["trace_id"]
-                            or candidate.get("level") not in SERVICE_LOG_ERROR_LEVELS
+                            or not is_anomalous_trace_candidate(candidate, log)
                             or not _scoped_candidate(candidate, window)
                         ):
-                            raise ValueError("The trace ID does not come from an in-window error log.")
+                            raise ValueError("The trace ID does not come from an in-window anomaly log.")
                         _require_observed_trace(report, lookup_index, summary["span_evidence_indexes"])
                         matches.append((candidate["trace_id"], call))
     except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError) as error:

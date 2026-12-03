@@ -37,7 +37,8 @@ def summarize_incident(report: DiagnosisReport, window: IncidentWindow, service:
     ]
     anomalies = [
         index for index in window_indexes if evidence[index]["outcome"] == "observed"
-        and (evidence[index].get("error_count", 0) > 0 or evidence[index].get("threshold_exceeded") is True)
+        and (evidence[index].get("error_count", 0) > 0 or evidence[index].get("status_match_count", 0) > 0
+             or evidence[index].get("threshold_exceeded") is True)
     ]
     incomplete_window = any(index in unavailable for index in window_indexes)
     window_status = "undetermined" if incomplete_window else "no_anomaly_observed"

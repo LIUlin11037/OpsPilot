@@ -23,6 +23,7 @@ class LokiConfig:
     timeout_seconds: float = 5
     max_entries: int = 500
     gateway_signals: GatewaySignals | None = None
+    anomaly_status_codes: list[int] | None = None
 
     @property
     def endpoint(self) -> str:
@@ -62,7 +63,9 @@ def _parse_gateway_signals(value: object) -> GatewaySignals:
 def parse_loki_config(value: object) -> LokiConfig:
     if not isinstance(value, dict):
         raise ValueError("loki must be a JSON object.")
-    if value.keys() - {"base_url", "service_label", "tenant", "timeout_seconds", "max_entries", "gateway_signals"}:
+    if value.keys() - {
+        "base_url", "service_label", "tenant", "timeout_seconds", "max_entries", "gateway_signals", "anomaly_status_codes",
+    }:
         raise ValueError("loki configuration contains unsupported fields.")
     base = value.get("base_url")
     error = "loki.base_url must be an HTTP(S) URL without credentials, a query or a fragment."
@@ -92,4 +95,11 @@ def parse_loki_config(value: object) -> LokiConfig:
     if type(maximum) is not int or not 1 <= maximum <= 500:
         raise ValueError("loki.max_entries must be an integer between 1 and 500.")
     signals = _parse_gateway_signals(value["gateway_signals"]) if "gateway_signals" in value else None
-    return LokiConfig(base.rstrip("/"), label, tenant, timeout, maximum, signals)
+    codes = value.get("anomaly_status_codes")
+    if "anomaly_status_codes" in value and (
+        not isinstance(codes, list) or not 1 <= len(codes) <= 16
+        or any(type(code) is not int or not 400 <= code <= 599 for code in codes)
+        or len(set(codes)) != len(codes)
+    ):
+        raise ValueError("loki.anomaly_status_codes requires 1 to 16 distinct integer HTTP statuses in 400–599.")
+    return LokiConfig(base.rstrip("/"), label, tenant, timeout, maximum, signals, sorted(codes) if codes else None)

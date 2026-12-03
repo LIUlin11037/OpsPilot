@@ -603,6 +603,8 @@ def _historical_log(
         }
         if config.gateway_signals is not None:
             check["gateway_signals"] = config.gateway_signals
+        if config.anomaly_status_codes is not None:
+            check["anomaly_status_codes"] = config.anomaly_status_codes
 
         def observe(_: float) -> Evidence:
             log = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))
@@ -652,7 +654,8 @@ def _incident_window_plan(question: str, request: IncidentRequest) -> tuple[Diag
 
     if followup is not None:
         plan["checks"].append({
-            "tool": "inspect_request_trace", "when": "scoped_error_trace_id", "count": MAX_INCIDENT_TRACE_LOOKUPS,
+            "tool": "inspect_request_trace", "count": MAX_INCIDENT_TRACE_LOOKUPS,
+            "when": "scoped_anomaly_trace_id" if "anomaly_status_codes" in log_check else "scoped_error_trace_id",
             "sources": [followup.base_url], "method": "GET",
             "timeout_seconds": min(followup.timeout_seconds, TRACE_FOLLOWUP_BUDGET_SECONDS),
             "total_timeout_seconds": TRACE_FOLLOWUP_BUDGET_SECONDS,
@@ -1051,7 +1054,9 @@ def main() -> None:
     auto_diagnose.add_argument("--check-metrics", action="store_true", help="Check configured service metrics explicitly.")
     auto_diagnose.add_argument("--incident-start", help="Start of the historical window, in ISO 8601 with a time zone.")
     auto_diagnose.add_argument("--incident-end", help="End of the historical window, in ISO 8601 with a time zone.")
-    auto_diagnose.add_argument("--follow-traces", action="store_true", help="Follow scoped error-log Trace IDs in an incident window.")
+    auto_diagnose.add_argument(
+        "--follow-traces", action="store_true", help="Follow Trace IDs from scoped incident logs that match the anomaly rules.",
+    )
     auto_diagnose.add_argument(
         "--workflow", choices=("http_health", "queue", "investigation"), help="Select a workflow explicitly.",
     )

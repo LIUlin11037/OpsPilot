@@ -19,7 +19,7 @@ GatewayWindow = tuple[tuple[datetime, str], tuple[datetime, str]]
 ObservationKey = tuple[Literal["log", "metric"], str]
 _METRIC_IDENTITY = ("source", "service", "expression", "unit", "step_seconds", "threshold")
 _LOG_IDENTITY = ("source", "service")
-_LOG_SOURCE_FIELDS = ("log_backend", "tenant", "service_label")
+_LOG_SOURCE_FIELDS = ("log_backend", "tenant", "service_label", "anomaly_status_codes")
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 

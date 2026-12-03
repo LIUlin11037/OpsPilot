@@ -13,7 +13,7 @@ from opspilot.core.gateway_evidence import GatewayFailureEvidence, GatewayLogEve
 from opspilot.core.incident_report import IncidentDetails
 from opspilot.core.metrics import MetricRead
 from opspilot.core.trace_evidence import (
-    IncidentTraceDetails, RequestSpanEvidence, RequestTraceSummary, TraceLogSelection, TraceLookupEvidence,
+    IncidentTraceDetails, RequestSpanEvidence, RequestTraceSummary, TraceLogCandidate, TraceLogSelection, TraceLookupEvidence,
 )
 
 UnavailableOutcome = Literal["timeout", "missing"]
@@ -119,6 +119,8 @@ class TraceLogRecord(_TraceLogRecordFields, total=False):
 
 class ServiceLogRead(ServiceLogReadFields, total=False):
     error_count: int
+    anomaly_status_codes: list[int]
+    status_match_count: int
     reason: str
     trace_candidates: TraceLogSelection
     service: str
@@ -141,6 +143,22 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
 
 class ServiceLogEvidence(ServiceLogRead):
     tool: Literal["inspect_service_log"]
+
+
+def is_anomalous_trace_candidate(candidate: TraceLogCandidate, log: ServiceLogRead) -> bool:
+    if candidate.get("level") in SERVICE_LOG_ERROR_LEVELS:
+        return True
+    status, row = candidate.get("http_status"), candidate.get("loki_row")
+    codes = log.get("anomaly_status_codes")
+    received, retained = log.get("received_entries"), log.get("matched_entries")
+    matched = log.get("status_match_count")
+    return (
+        log.get("log_backend") == "loki" and type(status) is int and 400 <= status <= 599
+        and isinstance(codes, list) and any(type(code) is int and code == status for code in codes)
+        and type(row) is int and type(received) is int and 1 <= row <= received
+        and isinstance(candidate.get("timestamp_unix_nano"), str)
+        and type(matched) is int and type(retained) is int and 0 < matched <= retained <= received
+    )
 
 
 class _MetricEvidenceFields(MetricRead):
@@ -201,7 +219,7 @@ CheckCondition = Literal[
     "service_unhealthy", "service_unhealthy_or_unknown",
     "service_unhealthy_or_unknown_or_log_errors", "queue_activity",
     "queue_activity_or_unavailable", "exact_message_after_service_issue",
-    "scoped_error_trace_id",
+    "scoped_error_trace_id", "scoped_anomaly_trace_id",
 ]
 
 
@@ -238,6 +256,7 @@ class PlannedCheck(_PlannedCheckFields, total=False):
     max_entries: int
     request_entry_limit: int
     gateway_signals: GatewaySignals
+    anomaly_status_codes: list[int]
 
 
 class _SkippedCheckFields(TypedDict):

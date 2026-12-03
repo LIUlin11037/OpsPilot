@@ -129,6 +129,33 @@ def test_partial_log_window_and_different_tenant_in_comparison(tmp_path, process
     assert "partial log counts" in md.stdout
 
 
+def test_configured_http_rejection_is_a_scoped_anomaly_and_trace_candidate(tmp_path, processing_service):
+    bad = ["1704067280000000123", json.dumps({"level": "INFO", "trace_id": A, "status_code": 422})]
+    adjacent = ["1704067281000000000", json.dumps({"level": "INFO", "trace_id": "c" * 32, "status_code": 200})]
+    body = _logs(bad, adjacent)
+
+    def response(path):
+        return (200, body) if urlsplit(path).path == _LOGS else respond(path)
+
+    with processing_service(response) as (url, requests):
+        _write_target(tmp_path, url.removesuffix("/processing"), anomaly_status_codes=[422])
+        preview = output(run(tmp_path, *QUERY, "--follow-traces", "--plan", "Inspect checkout"))
+        assert preview["checks"][1]["anomaly_status_codes"] == [422] and not requests
+        report = output(run(tmp_path, *QUERY, "--follow-traces", "Inspect checkout"))
+        log = report["evidence"][1]
+        assert report["incident"]["window_status"] == "anomaly_observed"
+        assert log["error_count"] == 0 and log["status_match_count"] == 1
+        candidate, = log["trace_candidates"]["candidates"]
+        assert (candidate["trace_id"], candidate["level"], candidate["http_status"]) == (A, "INFO", 422)
+        assert [urlsplit(path).path for path in requests if "/api/v3/traces/" in path] == [f"/api/v3/traces/{A}"]
+        body = _logs(adjacent)
+        recovered = output(run(tmp_path, *QUERY, "--follow-traces", "Inspect recovered checkout"))
+        assert recovered["incident"]["window_status"] == "no_anomaly_observed"
+        assert recovered["evidence"][1]["status_match_count"] == 0
+    md = run(tmp_path, "compare-incident", report["task_id"], recovered["task_id"], "--format", "markdown")
+    assert md.returncode == 0 and "Entries matching configured HTTP statuses 1" in md.stdout
+
+
 def test_history_requires_exactly_one_log_source(tmp_path):
     _write_target(tmp_path, "http://127.0.0.1:12345")
     path = tmp_path / "target.json"
