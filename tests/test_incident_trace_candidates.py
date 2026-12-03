@@ -14,6 +14,19 @@ def row(second, **fields):
             "service": "orders", "level": "ERROR", **fields}
 
 
+def test_variable_fractional_seconds_preserve_trace_order_and_window(tmp_path):
+    path = tmp_path / "fractional.jsonl"
+    times = ["2024-01-01T08:00:10." + "123456789"[:digits] + "+08:00" for digits in range(1, 10)]
+    times += ["2024-01-01T00:00:10.123456789Z", "2024-01-01T00:01:30.000000001Z"]
+    path.write_text("\n".join(json.dumps(row(0, timestamp=t, trace_id=A)) for t in times), encoding="utf-8")
+    read = JsonlServiceLogConnector(path).inspect_window(WINDOW, "orders", include_trace_candidates=True)
+    assert read["outcome"] == "observed"
+    assert read["error_count"] == 10
+    candidate, = read["trace_candidates"]["candidates"]
+    assert candidate["timestamp"] == "2024-01-01T00:00:10.123456789+00:00"
+    assert candidate["line_number"] == 9
+
+
 def test_scoped_log_ranks_distinct_error_ids_by_latest_time_then_first_line(tmp_path):
     path = tmp_path / "service.jsonl"
     data = [

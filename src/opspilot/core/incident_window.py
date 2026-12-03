@@ -5,16 +5,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 METRIC_RATE_SECONDS = 60
-_SUBMICROSECOND = re.compile(r"[.,]([0-9]{6})([0-9]+)(?=Z$|[+-])")
+_FRACTIONAL_SECONDS = re.compile(r"[.,]([0-9]+)(?=Z$|[+-])")
 
 
 def timestamp_parts(value: str) -> tuple[datetime, str]:
     """Normalize an ISO timestamp and retain fractional digits below a microsecond."""
-    fraction = _SUBMICROSECOND.search(value)
+    fraction = _FRACTIONAL_SECONDS.search(value)
     remainder = ""
     if fraction is not None:
-        remainder = fraction[2].rstrip("0")
-        value = value[:fraction.end(1)] + value[fraction.end(2):]
+        digits = fraction[1]
+        remainder = digits[6:].rstrip("0")
+        value = value[:fraction.start()] + "." + digits[:6].ljust(6, "0") + value[fraction.end():]
     stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
     if stamp.utcoffset() is None:
         raise ValueError("Expected a timestamp with a time zone.")
