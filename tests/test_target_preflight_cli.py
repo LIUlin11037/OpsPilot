@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from test_incident_trace_cli import A, respond, write_target
+from test_incident_trace_cli import A, QUERY, output, respond, run as diagnose, write_target
 from test_loki_incident_cli import _logs, _write_target
 
 
@@ -181,3 +181,42 @@ def test_preflight_validates_optional_mapped_json_paths_without_exposing_values(
     }
     assert "loki.json_fields.trace_id" in log["next_step"] and "loki.json_fields.status_code" in log["next_step"]
     assert PRIVATE not in result.stdout and [urlsplit(path).path for path in requests].count(LOGS) == 1
+
+
+@pytest.mark.parametrize(("rows", "valid", "missing", "invalid", "matches", "errors", "window_status"), [
+    ([{"httpStatus": 200}], 1, 0, 0, 0, 0, "no_anomaly_observed"),
+    ([{"httpStatus": "422"}], 1, 0, 0, 1, 0, "anomaly_observed"),
+    ([{"status": 422}], 0, 1, 0, 0, 0, "undetermined"),
+    ([{"httpStatus": 422}, {"status": 200}], 1, 1, 0, 1, 0, "anomaly_observed"),
+    ([{"httpStatus": 200}, {"status": 422}], 1, 1, 0, 0, 0, "undetermined"),
+    ([{"httpStatus": False, "level": "ERROR"}], 0, 0, 1, 0, 1, "anomaly_observed"),
+])
+def test_status_rule_coverage_in_preflight_and_incident(
+    tmp_path, processing_service, rows, valid, missing, invalid, matches, errors, window_status,
+):
+    def response(path):
+        if urlsplit(path).path == LOGS:
+            return 200, _logs(*[["1704067280000000000", json.dumps({"level": "INFO", **row})] for row in rows])
+        return respond(path)
+
+    partial = bool(missing or invalid)
+    counts = {"valid": valid, "missing": missing, "invalid": invalid}
+    with processing_service(response) as (url, _):
+        _write_target(tmp_path, url.removesuffix("/processing"), anomaly_status_codes=[422],
+                      json_fields={"status_code": ["httpStatus"]})
+        preflight = checks(run(tmp_path, *WINDOW), int(partial))["loki"]
+        report = output(diagnose(tmp_path, *QUERY, "Check the HTTP status rule"))
+    assert preflight["status"] == ("partial" if partial else "readable")
+    assert preflight["observations"]["json_field_counts"]["status_code"] == counts
+    assert report["incident"]["window_status"] == window_status
+    log = report["evidence"][1]
+    assert report["incident"]["unavailable_evidence_indexes"] == ([1] if partial else [])
+    assert log["scope_complete"] is (not partial)
+    assert log["json_field_counts"]["status_code"] == counts
+    assert (log["matched_entries"], log["error_count"], log["status_match_count"]) == (len(rows), errors, matches)
+    if partial:
+        assert "unverified_log_fields" in log["log_gaps"]
+        assert preflight["reason"] == "unverified_log_fields"
+        assert "loki.json_fields.status_code" in preflight["next_step"]
+        markdown = diagnose(tmp_path, "report", report["task_id"], "--format", "markdown")
+        assert markdown.returncode == 0 and "JSON field counts" in markdown.stdout

@@ -109,6 +109,7 @@ _EVIDENCE_FIELDS = {
     "anomaly_status_codes": "Configured HTTP anomaly statuses",
     "status_match_count": "Entries matching configured HTTP statuses",
     "json_fields": "JSON field mappings",
+    "json_field_counts": "JSON field counts",
     "window_start": "Window start",
     "window_end": "Window end",
     "evaluation_start": "First metric evaluation time",

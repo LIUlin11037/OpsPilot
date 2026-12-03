@@ -95,7 +95,9 @@ def _observe(result: CheckResult, evidence: Mapping[str, object]) -> None:
     counts = cast(dict[str, LogFieldCount], evidence.get("json_field_counts", {}))
     unverified = [
         field for field, count in counts.items()
-        if count["invalid"] or (not count["valid"] and count["missing"])
+        if count["invalid"] or (count["missing"] and (
+            not count["valid"] or (field == "status_code" and evidence.get("anomaly_status_codes"))
+        ))
     ]
     observed = evidence["outcome"] == "observed"
     if reason in ("no_data", "trace_not_found"):

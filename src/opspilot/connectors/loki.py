@@ -236,6 +236,9 @@ def _parse_rows(
     source_fields = config.json_fields or {}
     mapped_level = "level" in source_fields
     fields = source_fields if trace_id is None else {}
+    inspected_fields = dict(fields) if inspect_json_fields else {}
+    if status_codes:
+        inspected_fields["status_code"] = fields.get("status_code", ["status_code"])
     rows: list[_LogRow] = []
     sampled_entries: list[tuple[int, int, dict]] = []
     invalid = out_of_scope = ordinal = malformed = 0
@@ -260,7 +263,7 @@ def _parse_rows(
                 out_of_scope += 1
                 continue
             entry = json.loads(value[1])
-            if inspect_json_fields and fields and isinstance(entry, dict):
+            if inspected_fields and isinstance(entry, dict):
                 sampled_entries.append((stamp, ordinal, entry))
             level = _body_field(entry, "level", fields)
             if not isinstance(level, str) or not level.strip():
@@ -286,10 +289,18 @@ def _parse_rows(
     retained = rows[:config.max_entries]
     errors = [row for row in retained if row.level in SERVICE_LOG_ERROR_LEVELS]
     truncated = ordinal > config.max_entries
+    unverified_status = False
+    if inspected_fields:
+        result["json_field_counts"] = _field_counts(sampled_entries, inspected_fields, config.max_entries)
+    if status_codes:
+        status_counts = result["json_field_counts"]["status_code"]
+        unverified_status = status_counts["missing"] + status_counts["invalid"] > 0
+        result["status_match_count"] = sum(row.anomalous_status is not None for row in retained)
     gaps = [
         name for name, present in (
             ("entry_limit", truncated), ("invalid_log_record", invalid), ("invalid_log_stream", malformed),
             ("out_of_scope_log_record", out_of_scope),
+            ("unverified_log_fields", unverified_status),
             ("backend_warnings", payload.get("warnings")),
         ) if present
     ]
@@ -300,10 +311,6 @@ def _parse_rows(
     )
     if malformed:
         result["malformed_streams"] = malformed
-    if inspect_json_fields and fields:
-        result["json_field_counts"] = _field_counts(sampled_entries, fields, config.max_entries)
-    if status_codes:
-        result["status_match_count"] = sum(row.anomalous_status is not None for row in retained)
     if include_trace_candidates:
         result["trace_candidates"] = _select_traces([
             row for row in retained if row.level in SERVICE_LOG_ERROR_LEVELS or row.anomalous_status is not None

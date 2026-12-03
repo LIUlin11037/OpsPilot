@@ -135,7 +135,7 @@ def test_json_fields_use_literal_keys_and_nested_objects(processing_service):
         read = _connector(url, service_label="app", json_fields=fields, anomaly_status_codes=[422]).inspect_window(
             WINDOW, "api", include_trace_candidates=True,
         )
-    assert read["json_fields"] == fields and read["log_gaps"] == ["invalid_log_record"]
+    assert read["json_fields"] == fields and read["log_gaps"] == ["invalid_log_record", "unverified_log_fields"]
     assert (read["error_count"], read["status_match_count"], read["invalid_entries"]) == (1, 1, 1)
     selected = read["trace_candidates"]
     candidate, = selected["candidates"]
