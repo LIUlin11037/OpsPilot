@@ -64,6 +64,7 @@ from opspilot.downstream_log_check import resolve_downstream_log_scope, run_down
 from opspilot.handoff import export_reports, import_reports
 from opspilot.health_config import DEFAULT_HEALTH_TIMEOUT_SECONDS, HealthConfig, load_health_config
 from opspilot.incident_comparison import compare_incident_reports
+from opspilot.incident_continuation import plan_continuation, run_continuation
 from opspilot.incident_review import build_incident_review
 from opspilot.investigation_store import (
     IncidentRequest, InvestigationBusyError, InvestigationRequest, TaskJournal, TaskRequest, create_task, load_task, lock_task,
@@ -1122,6 +1123,13 @@ def main() -> None:
     downstream.add_argument("--evidence-index", type=int, required=True, help="Downstream span index in the original report.")
     downstream.add_argument("--loki-config", type=Path, required=True, help="Path to a Loki configuration JSON object.")
     downstream.add_argument("--plan", action="store_true", help="Show the read scope without executing it.")
+    continuation = commands.add_parser("continue-incident", help="Read logs for authorized downstream errors.")
+    continuation.add_argument("task_id", help="Original historical incident task ID.")
+    continuation.add_argument("--loki-config", type=Path, required=True, help="Path to a Loki configuration JSON object.")
+    continuation.add_argument("--allow-service", action="append", required=True, help="Exact downstream service name. Repeat to allow more services.")
+    continuation.add_argument("--max-reads", type=int, required=True, choices=range(1, 4))
+    continuation.add_argument("--max-seconds", type=int, required=True, choices=range(1, 11))
+    continuation.add_argument("--plan", action="store_true", help="Show candidates and limits offline.")
     preflight = commands.add_parser("check-target", help="Check read access and sample coverage before diagnosis.")
     preflight.add_argument("--config", type=Path, required=True, help="Path to an HTTP target configuration JSON file.")
     preflight.add_argument("--incident-start", help="Start of the explicit log and metric sample window.")
@@ -1227,6 +1235,27 @@ def main() -> None:
     if args.command is None:
         state = run_startup()
         print(f"OpsPilot is {state['status']}.")
+        return
+
+    if args.command == "continue-incident":
+        with _report_storage_errors(parser):
+            original = _require_report(args.db, args.task_id, parser)
+        try:
+            config = parse_loki_config(read_config_object(args.loki_config, "Loki"))
+            connector = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))
+            plan = plan_continuation(original, connector, args.allow_service, args.max_reads, args.max_seconds)
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            continuation.error(str(error))
+        if args.plan:
+            print(json.dumps(plan, indent=2))
+            return
+        with _report_storage_errors(parser):
+            saved_run = run_continuation(
+                args.db, connector, plan, lambda task_id: print(f"Continuation task {task_id}", file=sys.stderr, flush=True),
+            )
+        print(json.dumps(saved_run, indent=2))
+        if saved_run["incident_continuation"]["stop_reason"] == "interrupted":
+            parser.exit(130)
         return
 
     if args.command == "check-target":

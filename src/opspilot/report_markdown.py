@@ -748,6 +748,51 @@ def render_markdown(report: StoredReport) -> str:
         ])
         _append_trace_log_rows(lines, evidence.get("trace_log_records", []))
 
+    continuation = report.get("incident_continuation")
+    if continuation is not None:
+        lines.extend([
+            "", "## Incident continuation", "",
+            f"- **Original task ID** {_value(continuation['original_task_id'])}",
+            f"- **Loki source** {_value(continuation['source'])}",
+            f"- **Loki tenant** {_value(continuation['tenant'])}",
+            f"- **Historical window** {_value(continuation['window_start'])} to {_value(continuation['window_end'])}",
+            f"- **Allowed services** {_value(continuation['allow_services'])}",
+            f"- **Reads charged** {_value(continuation['reads_used'])} / {_value(continuation['max_reads'])}",
+            f"- **Time** {_value(continuation['elapsed_ms'])} ms / {_value(continuation['max_seconds'])} s",
+            f"- **Stop reason** {_value(continuation['stop_reason'])}",
+            "", "### Candidates", "",
+        ])
+        if not continuation["candidates"]:
+            lines.append("No saved trace candidates.")
+        for index, candidate in enumerate(continuation["candidates"]):
+            indexes = [
+                _value(candidate[key]) for key in ("caller_evidence_index", "downstream_evidence_index")
+                if key in candidate
+            ]
+            refs = f" · original evidence {', '.join(indexes)}" if indexes else ""
+            reason = f" · {_value(candidate['reason'])}" if "reason" in candidate else ""
+            lines.append(
+                f"- {index} · {_value(candidate.get('service', 'unknown service'))} · "
+                f"{_value(candidate['trace_id'])} · {_value(candidate['decision'])}{reason}{refs}"
+            )
+        if continuation["attempts"]:
+            lines.extend(["", "### Attempts", ""])
+        for attempt in continuation["attempts"]:
+            item = (
+                f"- Candidate {_value(attempt['candidate_index'])} · {_value(attempt['started_at'])} · "
+                f"timeout up to {attempt['timeout_seconds']:.3f} s · "
+            )
+            if "task_id" in attempt:
+                item += (
+                    f"{_value(attempt['result'])} · task {_value(attempt['task_id'])}, "
+                    f"evidence {_value(attempt['evidence_index'])}"
+                )
+                if "reason" in attempt:
+                    item += f" · {_value(attempt['reason'])}"
+            else:
+                item += "Outcome unknown. No supplemental report was committed."
+            lines.append(item)
+
     planned_scope = report.get("planned_scope")
     if planned_scope:
         lines.extend(["", "## Planned scope", ""])

@@ -49,11 +49,25 @@ def insert_report(connection: sqlite3.Connection, task_id: str, report: Diagnosi
     return {**report, "task_id": task_id}
 
 
-def save_report(database: Path, report: DiagnosisReport) -> StoredReport:
+def save_report(database: Path, report: DiagnosisReport, *, timeout: float = 5) -> StoredReport:
     task_id = str(uuid4())
     database.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(database)) as connection, connection:
+    with closing(sqlite3.connect(database, timeout=timeout)) as connection, connection:
         return insert_report(connection, task_id, report)
+
+
+def update_continuation_report(
+    database: Path, task_id: str, report: DiagnosisReport, *, timeout: float,
+    supplement: tuple[str, DiagnosisReport] | None = None,
+) -> None:
+    with closing(sqlite3.connect(database, timeout=timeout)) as connection, connection:
+        if supplement is not None:
+            insert_report(connection, *supplement)
+        result = connection.execute(
+            "UPDATE reports SET payload = ? WHERE task_id = ?", (json.dumps(report), task_id),
+        )
+        if result.rowcount != 1:
+            raise sqlite3.IntegrityError("The saved continuation report is missing.")
 
 
 def load_report(database: Path, task_id: str) -> StoredReport | None:

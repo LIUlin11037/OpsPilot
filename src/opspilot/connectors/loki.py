@@ -318,6 +318,7 @@ def _parse_rows(
 class LokiConnector:
     config: LokiConfig
     token: str | None = field(default=None, repr=False)
+    deadline: float | None = None
 
     def trace_selector(self, service: str, trace_id: str) -> str:
         trace_id = normalize_trace_id(trace_id)
@@ -367,9 +368,10 @@ class LokiConnector:
             headers["X-Scope-OrgID"] = self.config.tenant
         path = quote(url.path, safe="/%:@!$&'()*+,;=") + "?" + urlencode(params)
         connection_type = HTTPSConnection if url.scheme == "https" else HTTPConnection
-        timeout = self.config.timeout_seconds
-        deadline = monotonic() + timeout
-        connection = connection_type(host, url.port, timeout=timeout)
+        deadline = monotonic() + self.config.timeout_seconds
+        if self.deadline is not None:
+            deadline = min(deadline, self.deadline)
+        connection = connection_type(host, url.port, timeout=remaining_time(deadline))
         with closing(connect_before_deadline(connection, deadline)):
             with interrupt_at_deadline(connection.sock, deadline):
                 connection.request("GET", path, headers=headers)

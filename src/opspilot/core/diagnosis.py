@@ -450,6 +450,60 @@ class DownstreamLogDetails(DownstreamLogScope):
     evidence_index: int
 
 
+class ContinuationCandidateFields(TypedDict):
+    trace_id: str
+    decision: Literal["selected", "unconfirmed", "service_not_allowed", "duplicate", "read_limit"]
+
+
+class ContinuationCandidate(ContinuationCandidateFields, total=False):
+    service: str
+    caller_evidence_index: int
+    downstream_evidence_index: int
+    reason: str
+    scope: DownstreamLogScope
+    query: str
+
+
+class ContinuationPlan(TypedDict):
+    original_task_id: str
+    source: str
+    tenant: str | None
+    window_start: str
+    window_end: str
+    allow_services: list[str]
+    max_reads: int
+    max_seconds: int
+    timeout_seconds: float
+    max_entries: int
+    candidates: list[ContinuationCandidate]
+
+
+class ContinuationAttemptFields(TypedDict):
+    candidate_index: int
+    started_at: str
+    timeout_seconds: float
+
+
+class ContinuationAttempt(ContinuationAttemptFields, total=False):
+    task_id: str
+    result: DownstreamLogResult
+    evidence_index: int
+    reason: str
+
+
+ContinuationStop = Literal[
+    "execution_incomplete", "interrupted", "no_eligible_candidates", "candidates_exhausted",
+    "read_limit", "time_limit", "source_unavailable",
+]
+
+
+class IncidentContinuation(ContinuationPlan):
+    attempts: list[ContinuationAttempt]
+    reads_used: int
+    elapsed_ms: float
+    stop_reason: ContinuationStop
+
+
 class DiagnosisReport(DiagnosisReportFields, total=False):
     tool_calls: list[ToolCall]
     skipped_checks: list[SkippedCheck]
@@ -465,6 +519,7 @@ class DiagnosisReport(DiagnosisReportFields, total=False):
     request_trace: RequestTraceSummary
     incident_traces: IncidentTraceDetails
     downstream_log_check: DownstreamLogDetails
+    incident_continuation: IncidentContinuation
     previous_task_id: str
 
 
