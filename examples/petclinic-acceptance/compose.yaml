@@ -1,0 +1,109 @@
+x-java: &java
+  image: eclipse-temurin:17-jre@sha256:bd25c61779663bc2df8ced059f1cc114fafc073afe16125c13fcc3a37fecd845
+  command: [java, -Xms64m, -Xmx224m, -jar, /app.jar]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "2"
+
+x-tracing: &tracing
+  MANAGEMENT_TRACING_SAMPLING_PROBABILITY: "1"
+  MANAGEMENT_TRACING_EXPORT_ZIPKIN_ENDPOINT: http://jaeger:9411/api/v2/spans
+
+services:
+  config-server:
+    <<: *java
+    environment:
+      SPRING_PROFILES_ACTIVE: native
+      SPRING_CLOUD_CONFIG_SERVER_NATIVE_SEARCHLOCATIONS: file:/petclinic-config/
+      SERVER_PORT: "8888"
+    volumes:
+      - ${OPSPILOT_PETCLINIC_STATE}/upstream-config:/petclinic-config:ro
+      - ${OPSPILOT_PETCLINIC_STATE}/upstream/spring-petclinic-config-server/target/spring-petclinic-config-server-4.0.1.jar:/app.jar:ro
+    healthcheck:
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/localhost/8888"]
+      interval: 2s
+      timeout: 2s
+      retries: 40
+  discovery-server:
+    <<: *java
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+    depends_on:
+      config-server:
+        condition: service_healthy
+    volumes:
+      - ${OPSPILOT_PETCLINIC_STATE}/upstream/spring-petclinic-discovery-server/target/spring-petclinic-discovery-server-4.0.1.jar:/app.jar:ro
+    healthcheck:
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/localhost/8761"]
+      interval: 2s
+      timeout: 2s
+      retries: 40
+  mysql:
+    image: mysql:8.0@sha256:7dcddc01f13bab2f15cde676d44d01f61fc9f99fe7785e86196dfc07d358ae2b
+    environment:
+      MYSQL_ROOT_PASSWORD: lab-root-only
+      MYSQL_DATABASE: petclinic
+      MYSQL_USER: petclinic
+      MYSQL_PASSWORD: lab-petclinic-only
+    healthcheck:
+      test: [CMD, mysqladmin, ping, -h, 127.0.0.1, --silent]
+      interval: 2s
+      timeout: 2s
+      retries: 40
+    volumes:
+      - mysql-data:/var/lib/mysql
+  customers-service:
+    <<: *java
+    environment:
+      <<: *tracing
+      SPRING_PROFILES_ACTIVE: docker,mysql
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/petclinic?allowPublicKeyRetrieval=true&sslMode=DISABLED&connectTimeout=1000&socketTimeout=1500
+      SPRING_DATASOURCE_USERNAME: petclinic
+      SPRING_DATASOURCE_PASSWORD: lab-petclinic-only
+      SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT: "1500"
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+    volumes:
+      - ${OPSPILOT_PETCLINIC_STATE}/upstream/spring-petclinic-customers-service/target/spring-petclinic-customers-service-4.0.1.jar:/app.jar:ro
+  api-gateway:
+    <<: *java
+    environment:
+      <<: *tracing
+      SPRING_PROFILES_ACTIVE: docker
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+    volumes:
+      - ${OPSPILOT_PETCLINIC_STATE}/upstream/spring-petclinic-api-gateway/target/spring-petclinic-api-gateway-4.0.1.jar:/app.jar:ro
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+  loki:
+    image: grafana/loki:3.6.7@sha256:3c8fd3570dd9219951a60d3f919c7f31923d10baee578b77bc26c4a0b32d092d
+    command: [-config.file=/etc/loki/local-config.yaml, -reporting.enabled=false]
+    ports: ["127.0.0.1::3100"]
+  prometheus:
+    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+  read-gateway:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports: ["127.0.0.1::8080"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  workload-gateway:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports: ["127.0.0.1::8081"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
+volumes:
+  mysql-data:
