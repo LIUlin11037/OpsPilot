@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import datetime
 from time import sleep
 from urllib.parse import parse_qs, urlsplit
@@ -85,3 +86,15 @@ def test_prometheus_respects_remaining_timeout(processing_service):
     assert observation["reason"] == "request_timeout"
     assert exhausted["reason"] == "time_budget_exhausted"
     assert len(requests) == 1
+
+
+def test_prometheus_does_not_send_tokens_to_nonlocal_plain_http(monkeypatch):
+    connector, query = _connector("http://prometheus.example.invalid")
+
+    def unexpected_connection(*args, **kwargs):
+        raise AssertionError("Attempted to connect to a nonlocal HTTP endpoint with credentials.")
+
+    monkeypatch.setattr("opspilot.connectors.prometheus.HTTPConnection", unexpected_connection)
+    observation = replace(connector, token="private-read-token").inspect(query, REFERENCE)
+    assert observation["outcome"] == "missing" and observation["reason"] == "insecure_auth_endpoint"
+    assert "private-read-token" not in repr(observation)

@@ -20,6 +20,8 @@ class HttpHealthConnector:
     _url: SplitResult = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
+        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in self.endpoint):
+            raise ValueError("Health URL must not contain whitespace or control characters.")
         url = urlsplit(self.endpoint)
         if (
             url.scheme not in ("http", "https")
@@ -39,9 +41,8 @@ class HttpHealthConnector:
     def inspect_health(self) -> HealthRead:
         url = self._url
         connection_type = HTTPSConnection if url.scheme == "https" else HTTPConnection
-        connection = connection_type(url.hostname, url.port, timeout=self.timeout_seconds)
         try:
-            with closing(connection):
+            with closing(connection_type(url.hostname, url.port, timeout=self.timeout_seconds)) as connection:
                 connection.request("GET", url.path)
                 with connection.getresponse() as response:
                     status = response.status

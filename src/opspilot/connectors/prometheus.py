@@ -9,6 +9,7 @@ from math import isfinite
 from time import monotonic
 from urllib.parse import quote, urlencode, urlsplit
 
+from opspilot.connectors.http_deadline import is_loopback
 from opspilot.core.incident_window import IncidentWindow, METRIC_RATE_SECONDS
 from opspilot.core.metrics import MetricRead
 from opspilot.prometheus_config import MetricQuery, PrometheusConfig
@@ -53,6 +54,8 @@ class PrometheusConnector:
         path = quote(url.path, safe="/%:@!$&'()*+,;=") + "?" + urlencode(parameters)
         headers = {"Accept": "application/json"}
         if self.token:
+            if url.scheme != "https" and not (url.hostname and is_loopback(url.hostname)):
+                raise _QueryFailure("insecure_auth_endpoint")
             headers["Authorization"] = f"Bearer {self.token}"
         deadline = monotonic() + timeout
         with closing(connection_type(url.hostname, url.port, timeout=timeout)) as connection:
