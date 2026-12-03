@@ -122,6 +122,48 @@ def test_trace_filter_reads_the_body_when_service_label_is_named_trace_id():
     assert f'(count "(?i)^({TRACE_A})$" .trace_id)' in query and query.endswith("| keep trace_id")
 
 
+def test_json_fields_use_literal_keys_and_nested_objects(processing_service):
+    fields = {"level": ["event", "severity"], "trace_id": ["trace.id"], "status_code": ["http", "status"]}
+    entries = [
+        [str(END), json.dumps({
+            "event": {"severity": "info"}, "trace.id": TRACE_A, "trace_id": TRACE_B, "http": {"status": "422"},
+        })],
+        [str(END - 1), json.dumps({"event": {"severity": "error"}, "trace_id": TRACE_B})],
+        [str(END - 2), json.dumps({"event": [{"severity": "error"}], "trace.id": TRACE_B})],
+    ]
+    with processing_service(lambda _: (200, _body(_stream("api", *entries)))) as (url, _):
+        read = _connector(url, service_label="app", json_fields=fields, anomaly_status_codes=[422]).inspect_window(
+            WINDOW, "api", include_trace_candidates=True,
+        )
+    assert read["json_fields"] == fields and read["log_gaps"] == ["invalid_log_record"]
+    assert (read["error_count"], read["status_match_count"], read["invalid_entries"]) == (1, 1, 1)
+    selected = read["trace_candidates"]
+    candidate, = selected["candidates"]
+    assert (candidate["trace_id"], candidate["level"], candidate["http_status"]) == (TRACE_A, "INFO", 422)
+    assert selected["missing_ids"] == 1
+
+
+def test_mapped_level_rejects_unrecognized_values_as_coverage_gaps(processing_service):
+    fields = {"level": ["severity"], "trace_id": ["traceId"]}
+    native = _body(_stream("api", [str(END), json.dumps({"severity": "message text", "traceId": TRACE_A})]))
+    projected = _body(_stream("api", _line(END, "message text", TRACE_A)))
+    for body, trace in ((native, None), (projected, TRACE_A)):
+        with processing_service(lambda _: (200, body)) as (url, _):
+            read = _connector(url, service_label="app", json_fields=fields).inspect_window(WINDOW, "api", trace_id=trace)
+        assert read["scope_complete"] is False and read["log_gaps"] == ["invalid_log_record"]
+        assert read["matched_entries"] == 0 and read["invalid_entries"] == 1
+
+
+@pytest.mark.parametrize(("fields", "field"), [
+    (None, "json_fields"), ({"extra": ["foo"]}, "json_fields"), ({"trace_id": "traceId"}, "trace_id"),
+    ({"level": []}, "level"), ({"level": ["foo", "bar", "baz", "deep", "deeper"]}, "level"),
+    ({"status_code": [True]}, "status_code"), ({"error_code": ['key` | json']}, "error_code"),
+])
+def test_json_fields_reject_invalid_path_configuration(fields, field):
+    with pytest.raises(ValueError, match=rf"loki\.json_fields.*{field if field != 'json_fields' else ''}"):
+        _connector("http://127.0.0.1", json_fields=fields)
+
+
 def test_partial_rows_keep_only_valid_records_inside_scope(processing_service):
     body = _body(
         _stream("neighbor", _line(END, "ERROR", TRACE_A)),

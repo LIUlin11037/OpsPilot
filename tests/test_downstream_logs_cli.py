@@ -36,6 +36,37 @@ def command(folder, url):
     return ("--loki-config", str(path), "--evidence-index", "5")
 
 
+def test_mapped_supplement_uses_projected_fields_and_stays_readable(tmp_path, processing_service):
+    fields = {"level": ["severity"], "trace_id": ["obs", "trace_id"], "error_code": ["error.code"]}
+    body = _body(_stream("inventory", [str(END), json.dumps({
+        "level": "WARN", "trace_id": TRACE_ID, "error_code": "WAIT_TIMEOUT",
+    })]))
+    database = tmp_path / "reports.sqlite3"
+    original = save_report(database, historical())
+    with processing_service(lambda _: (200, body)) as (url, requests):
+        path = tmp_path / "loki-native.json"
+        path.write_text(json.dumps({"base_url": url, "service_label": "app", "json_fields": fields}), encoding="utf-8")
+        args = ("check-downstream-logs", original["task_id"], "--loki-config", str(path), "--evidence-index", "5")
+        preview = run(database, *args, "--plan")
+        assert preview.returncode == 0, preview.stderr
+        plan = json.loads(preview.stdout)
+        assert plan["json_fields"] == fields and requests == []
+        for segment in ("obs", "trace_id", "severity", "error.code"):
+            assert f'"{segment}"' in plan["query"]
+        assert "upper (trim $source_level)" in plan["query"]
+        checked = run(database, *args)
+        assert checked.returncode == 0, checked.stderr
+    assert parse_qs(urlsplit(requests[0]).query)["query"] == [plan["query"]]
+    saved = json.loads(checked.stdout)
+    assert saved["downstream_log_check"]["result"] == "matched"
+    assert saved["evidence"][0]["trace_log_records"][0]["error_code"] == "WAIT_TIMEOUT"
+    replayed = run(database, "report", original["task_id"], "--include-downstream-logs")
+    assert replayed.returncode == 0, replayed.stderr
+    review = json.loads(replayed.stdout)
+    assert review["downstream_log_checks"][0]["trace_log_records"][0]["level"] == "WARN"
+    assert review["downstream_log_checks"][0]["json_fields"] == fields
+
+
 def test_saved_configured_status_can_scope_a_downstream_check(tmp_path):
     report = historical()
     log = report["evidence"][1]

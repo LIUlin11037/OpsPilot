@@ -107,6 +107,7 @@ _EVIDENCE_FIELDS = {
     "error_count": "Error-level entries",
     "anomaly_status_codes": "Configured HTTP anomaly statuses",
     "status_match_count": "Entries matching configured HTTP statuses",
+    "json_fields": "JSON field mappings",
     "window_start": "Window start",
     "window_end": "Window end",
     "evaluation_start": "First metric evaluation time",
@@ -656,6 +657,8 @@ def render_incident_review_markdown(review: IncidentReview) -> str:
         ])
         if check["tenant"] is not None:
             lines.append(f"- **Tenant** {_value(check['tenant'])}")
+        if "json_fields" in check:
+            lines.append(f"- **JSON field mappings** {_value(check['json_fields'])}")
         if check["reason"] is not None:
             lines.append(f"- **Read reason** {_value(check['reason'])}")
         if check["log_gaps"]:

@@ -14,7 +14,7 @@ from opspilot.loki_config import LOKI_RANGE_PATH, parse_loki_config
 from opspilot.task_store import StoredReport, load_linked_downstream_reports
 
 
-class ReviewedDownstreamLog(DownstreamLogDetails):
+class _ReviewedDownstreamLogFields(DownstreamLogDetails):
     task_id: str
     source: str
     service_label: str
@@ -24,6 +24,10 @@ class ReviewedDownstreamLog(DownstreamLogDetails):
     reason: str | None
     log_gaps: list[str]
     trace_log_records: list[TraceLogRecord]
+
+
+class ReviewedDownstreamLog(_ReviewedDownstreamLogFields, total=False):
+    json_fields: dict[str, list[str]]
 
 
 class InvalidDownstreamLog(TypedDict):
@@ -128,19 +132,25 @@ def _review_downstream(original: StoredReport, report: StoredReport) -> Reviewed
     config = {"base_url": source.removesuffix(LOKI_RANGE_PATH), "service_label": log["service_label"]}
     if log["tenant"] is not None:
         config["tenant"] = log["tenant"]
-    if parse_loki_config(config).endpoint != source:
+    if "json_fields" in log:
+        config["json_fields"] = log["json_fields"]
+    saved_config = parse_loki_config(config)
+    if saved_config.endpoint != source:
         raise ValueError("Invalid saved Loki source.")
     records = _review_records(log, window)
     gaps, reason = _review_coverage(log, records)
     result = downstream_log_result(log)
     if fields["result"] != result:
         raise ValueError("Saved result disagrees with the log evidence.")
-    return {
+    checked: ReviewedDownstreamLog = {
         **scope, "task_id": report["task_id"], "evidence_index": 0, "result": result,
         "source": source, "service_label": log["service_label"], "tenant": log["tenant"],
         "observed_at": log["observed_at"], "scope_complete": log["scope_complete"], "reason": reason,
         "log_gaps": gaps, "trace_log_records": records,
     }
+    if saved_config.json_fields is not None:
+        checked["json_fields"] = saved_config.json_fields
+    return checked
 
 
 def build_incident_review(database: Path, original: StoredReport) -> IncidentReview:

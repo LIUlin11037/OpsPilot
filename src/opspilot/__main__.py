@@ -605,6 +605,8 @@ def _historical_log(
             check["gateway_signals"] = config.gateway_signals
         if config.anomaly_status_codes is not None:
             check["anomaly_status_codes"] = config.anomaly_status_codes
+        if config.json_fields is not None:
+            check["json_fields"] = config.json_fields
 
         def observe(_: float) -> Evidence:
             log = LokiConnector(config, os.getenv("OPSPILOT_LOKI_TOKEN"))
@@ -1361,6 +1363,7 @@ def main() -> None:
                         "timeout_seconds": config.timeout_seconds, "max_entries": config.max_entries,
                         "request_entry_limit": config.max_entries + 1, "max_response_bytes": LOKI_MAX_RESPONSE_BYTES,
                         "tenant": config.tenant,
+                        **({"json_fields": config.json_fields} if config.json_fields is not None else {}),
                     }, indent=2))
                     return
             except ValueError as error:

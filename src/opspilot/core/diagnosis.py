@@ -139,6 +139,7 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
     http_status: int
     gateway_log_events: list[GatewayLogEvent]
     trace_log_records: list[TraceLogRecord]
+    json_fields: dict[str, list[str]]
 
 
 class ServiceLogEvidence(ServiceLogRead):
@@ -257,6 +258,7 @@ class PlannedCheck(_PlannedCheckFields, total=False):
     request_entry_limit: int
     gateway_signals: GatewaySignals
     anomaly_status_codes: list[int]
+    json_fields: dict[str, list[str]]
 
 
 class _SkippedCheckFields(TypedDict):

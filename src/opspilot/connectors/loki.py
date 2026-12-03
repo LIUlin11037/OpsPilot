@@ -23,17 +23,41 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 _NANOSECONDS = 1_000_000_000
 _HTTP_ERRORS = {401: "authentication_failed", 403: "access_denied", 408: "request_timeout", 504: "request_timeout"}
 _ERROR_CODE = re.compile(TRACE_LOG_ERROR_CODE_PATTERN)
-_TRACE_LOG_PROJECTION = (
-    '{{ $level := "" }}'
-    '{{ if eq (printf "%T" .level) "string" }}'
-    '{{ $level = upper (trim .level) }}'
-    '{{ if and $level (not (count "^(' + "|".join(sorted(TRACE_LOG_LEVELS)) + ')$" $level)) }}'
-    '{{ $level = "UNKNOWN" }}{{ end }}{{ end }}'
-    '{{ $code := "" }}'
-    '{{ if and (eq (printf "%T" .error_code) "string") (count "^' + TRACE_LOG_ERROR_CODE_PATTERN + '$" .error_code) }}'
-    '{{ $code = .error_code }}{{ end }}'
-    '{"trace_id":{{ printf "%q" .trace_id }},"level":{{ printf "%q" $level }},"error_code":{{ printf "%q" $code }}}'
-)
+
+
+def _trace_log_projection(trace: str, level: str, code: str, *, mapped_level: bool) -> str:
+    levels = "|".join(sorted(TRACE_LOG_LEVELS))
+    unknown = "" if mapped_level else "UNKNOWN"
+    return (
+        '{{ $level := "" }}'
+        f'{{{{ if eq (printf "%T" {level}) "string" }}}}'
+        f'{{{{ $level = upper (trim {level}) }}}}'
+        f'{{{{ if and $level (not (count "^({levels})$" $level)) }}}}'
+        f'{{{{ $level = "{unknown}" }}}}{{{{ end }}}}{{{{ end }}}}'
+        '{{ $code := "" }}'
+        f'{{{{ if and (eq (printf "%T" {code}) "string") (count "^{TRACE_LOG_ERROR_CODE_PATTERN}$" {code}) }}}}'
+        f'{{{{ $code = {code} }}}}{{{{ end }}}}'
+        f'{{"trace_id":{{{{ printf "%q" {trace} }}}},'
+        '"level":{{ printf "%q" $level }},"error_code":{{ printf "%q" $code }}}'
+    )
+
+
+def _template_lookup(variable: str, path: list[str]) -> str:
+    # Lookups walk objects only. A missing or non-object parent leaves the value empty.
+    return f"{{{{ {variable} := . }}}}" + "".join(
+        f'{{{{ if eq (printf "%T" {variable}) "map[string]interface {{}}" }}}}'
+        f'{{{{ {variable} = index {variable} {json.dumps(key)} }}}}'
+        f'{{{{ else }}}}{{{{ {variable} = "" }}}}{{{{ end }}}}'
+        for key in path
+    )
+
+
+def _body_field(entry: object, field: str, fields: dict[str, list[str]]) -> object:
+    for key in fields.get(field, [field]):
+        if not isinstance(entry, dict):
+            return None
+        entry = entry.get(key)
+    return entry
 
 
 class _LokiReadError(Exception):
@@ -100,7 +124,7 @@ def _http_status(raw_status: object) -> int | None:
 
 
 def _gateway_event(
-    entry: dict, signals: GatewaySignals, stamp: int, ordinal: int, level: str,
+    entry: dict, signals: GatewaySignals, stamp: int, ordinal: int, level: str, trace_id: object,
 ) -> GatewayLogEvent | None:
     status = _http_status(entry.get(signals["status_field"]))
     raw_markers = entry.get(signals["marker_field"])
@@ -113,7 +137,6 @@ def _gateway_event(
         "status": status, "markers": known, "markers_known": bool(known) and known == markers,
         "timestamp_unix_nano": str(stamp), "loki_row": ordinal,
     }
-    trace_id = entry.get("trace_id")
     if isinstance(trace_id, str):
         try:
             event["trace_id"] = normalize_trace_id(trace_id)
@@ -182,6 +205,9 @@ def _parse_rows(
 
     signals = config.gateway_signals if include_gateway_events else None
     status_codes = config.anomaly_status_codes if trace_id is None else None
+    source_fields = config.json_fields or {}
+    mapped_level = "level" in source_fields
+    fields = source_fields if trace_id is None else {}
     rows: list[_LogRow] = []
     invalid = out_of_scope = ordinal = malformed = 0
     for scope, value in _stream_rows(data["result"], config.service_label, service):
@@ -205,21 +231,23 @@ def _parse_rows(
                 out_of_scope += 1
                 continue
             entry = json.loads(value[1])
-            level = entry.get("level") if isinstance(entry, dict) else None
+            level = _body_field(entry, "level", fields)
             if not isinstance(level, str) or not level.strip():
+                raise ValueError
+            level = level.strip().upper()
+            if mapped_level and level not in TRACE_LOG_LEVELS:
                 raise ValueError
         except (ValueError, RecursionError):
             invalid += 1
             continue
-        level = level.strip().upper()
-        entry_trace = entry.get("trace_id")
+        entry_trace = _body_field(entry, "trace_id", fields)
         if trace_id is not None and not _matches_trace(entry_trace, trace_id):
             out_of_scope += 1
             continue
         code = entry.get("error_code") if trace_id is not None else None
         error_code = code if isinstance(code, str) and _ERROR_CODE.fullmatch(code) else None
-        event = None if signals is None else _gateway_event(entry, signals, stamp, ordinal, level)
-        status = _http_status(entry.get("status_code")) if status_codes else None
+        event = None if signals is None else _gateway_event(entry, signals, stamp, ordinal, level, entry_trace)
+        status = _http_status(_body_field(entry, "status_code", fields)) if status_codes else None
         rows.append(_LogRow(stamp, ordinal, level, entry_trace, event, error_code,
                             status if status_codes and status in status_codes else None))
 
@@ -265,10 +293,14 @@ class LokiConnector:
         match = f"(?i)^({identifiers})$"
         # Read the JSON body directly so existing stream labels cannot supply a trace ID.
         # Drop formatter errors before returning lines because Loki preserves their original bodies.
+        fields = self.config.json_fields or {}
+        projected = ("trace_id", "level", "error_code")
+        trace, level, code = (f"$source_{name}" if name in fields else f".{name}" for name in projected)
+        lookups = "".join(_template_lookup(f"$source_{name}", fields[name]) for name in projected if name in fields)
         projection = (
-            '{{ with fromJson (__line__) }}'
-            '{{ if and (eq (printf "%T" .trace_id) "string") (count "' + match + '" .trace_id) }}'
-            + _TRACE_LOG_PROJECTION + '{{ end }}{{ end }}'
+            '{{ with fromJson (__line__) }}' + lookups
+            + f'{{{{ if and (eq (printf "%T" {trace}) "string") (count "{match}" {trace}) }}}}'
+            + _trace_log_projection(trace, level, code, mapped_level="level" in fields) + '{{ end }}{{ end }}'
         )
         return f'{selector} | line_format `{projection}` | __error__="" |= `{{"trace_id":` | keep {self.config.service_label}'
 
@@ -284,6 +316,8 @@ class LokiConnector:
         }
         if include_status_rule and self.config.anomaly_status_codes is not None:
             result["anomaly_status_codes"] = self.config.anomaly_status_codes
+        if self.config.json_fields is not None:
+            result["json_fields"] = self.config.json_fields
         return result
 
     def _get(self, params: dict[str, str | int], body: bytearray) -> int:
