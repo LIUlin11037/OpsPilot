@@ -180,8 +180,13 @@ def store_imported_reports(database: Path, reports: Sequence[StoredReport]) -> N
         initialize_reports(connection)
         ids = [report["task_id"] for report in reports]
         placeholders = ", ".join("?" for _ in ids)
+        registered_ids = "SELECT task_id FROM reports"
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'investigation_tasks'"
+        ).fetchone():
+            registered_ids += " UNION ALL SELECT task_id FROM investigation_tasks"
         conflicts = connection.execute(
-            f"SELECT task_id FROM reports WHERE task_id IN ({placeholders}) ORDER BY rowid", ids,
+            f"SELECT DISTINCT task_id FROM ({registered_ids}) WHERE task_id IN ({placeholders}) ORDER BY task_id", ids,
         ).fetchall()
         if conflicts:
             names = ", ".join(task_id for (task_id,) in conflicts)

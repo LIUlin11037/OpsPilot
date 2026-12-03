@@ -1,4 +1,5 @@
 import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -9,8 +10,9 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from opspilot.core.investigation import InvestigationTool, run_investigation
+from opspilot.handoff import export_reports, import_reports
 from opspilot.investigation_store import TaskJournal, create_task, load_task, lock_task
-from opspilot.task_store import load_report
+from opspilot.task_store import load_report, save_report
 
 
 @pytest.fixture
@@ -88,6 +90,28 @@ def test_report_and_completion_are_committed_together(directory, monkeypatch):
             journal.complete(report)
     assert load_report(database, task_id) is None
     assert load_task(database, task_id)["status"] == "unfinished"
+
+
+def test_import_respects_unfinished_task_and_rolls_back_batch(directory):
+    receiver = directory / "original.sqlite3"
+    source = directory / "copy.sqlite3"
+    task = _task(receiver)
+    task_id = task["task_id"]
+    shutil.copyfile(receiver, source)
+    report = {"question": "Check orders", "status": "undetermined", "conclusion": "Unknown.",
+              "processing_correlation": None, "evidence": []}
+    other = save_report(source, report)
+    TaskJournal(source, load_task(source, task_id)).complete(report)
+    package = directory / "reports.zip"
+    export_reports(source, package, [other["task_id"], task_id])
+
+    with pytest.raises(ValueError, match=task_id):
+        import_reports(package, receiver)
+    assert load_report(receiver, other["task_id"]) is None
+    assert load_report(receiver, task_id) is None
+    assert load_task(receiver, task_id)["status"] == "unfinished"
+    TaskJournal(receiver, task).complete(report)
+    assert load_task(receiver, task_id)["status"] == "completed"
 
 
 def test_old_report_can_be_read_without_task_table(directory):
