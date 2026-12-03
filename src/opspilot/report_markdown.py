@@ -7,6 +7,7 @@ from html import escape
 from typing import cast
 
 from opspilot.core.diagnosis import CheckCondition, Evidence, PlannedCheck, ServiceLogEvidence, ToolCall, TraceLogRecord
+from opspilot.target_preflight import PreflightReport
 from opspilot.core.gateway_evidence import GatewayFailureEvidence
 from opspilot.core.incident_window import timestamp_parts
 from opspilot.core.trace_evidence import IncidentTraceDetails, RequestTraceSummary
@@ -170,6 +171,26 @@ def _value(value: object) -> str:
         return ", ".join(_value(item) for item in value) or "Empty"
     text = escape(" ".join(str(value).split()), quote=False)
     return _MARKDOWN.sub(r"\\\1", text)
+
+
+def render_target_preflight_markdown(report: PreflightReport) -> str:
+    lines = ["# OpsPilot target preflight", "", f"- **Mode** {_value(report['mode'])}"]
+    labels = {"readable": "Readable", "empty": "Readable, no samples", "partial": "Partial coverage",
+              "unavailable": "Unavailable", "skipped": "Skipped", "planned": "Planned"}
+    for result in report["checks"]:
+        lines.extend(["", f"## {_value(result['check'])}", "", f"- **Status** {labels[result['status']]}",
+                      f"- **Configuration** {_value(result['config_field'])}"])
+        if "source" in result:
+            lines.append(f"- **Source** {_value(result['source'])}")
+        for label, key in (("Scope", "scope"), ("Observations", "observations")):
+            details = result.get(key)
+            if isinstance(details, dict) and details:
+                values = [f"{_value(name)} = {_value(value)}" for name, value in details.items() if value is not None]
+                lines.append(f"- **{label}** {', '.join(values)}")
+        for label, key in (("Observed at", "observed_at"), ("Reason", "reason"), ("Next step", "next_step")):
+            if key in result:
+                lines.append(f"- **{label}** {_value(result[key])}")
+    return "\n".join(lines) + "\n"
 
 
 def _evidence_details(item: Mapping[str, object]) -> str:

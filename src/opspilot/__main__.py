@@ -80,10 +80,12 @@ from opspilot.report_markdown import (
     render_incident_review_markdown,
     render_markdown,
     render_queue_comparison_markdown,
+    render_target_preflight_markdown,
     render_voting_comparison_markdown,
 )
 from opspilot.routing_evaluation import evaluate_routing, model_qualified
 from opspilot.target_config import RabbitMQTargetConfig, TargetConfig, load_target_config
+from opspilot.target_preflight import check_target
 from opspilot.task_store import StoredReport, list_reports, load_report, save_report
 
 
@@ -1120,6 +1122,13 @@ def main() -> None:
     downstream.add_argument("--evidence-index", type=int, required=True, help="Downstream span index in the original report.")
     downstream.add_argument("--loki-config", type=Path, required=True, help="Path to a Loki configuration JSON object.")
     downstream.add_argument("--plan", action="store_true", help="Show the read scope without executing it.")
+    preflight = commands.add_parser("check-target", help="Check read access and sample coverage before diagnosis.")
+    preflight.add_argument("--config", type=Path, required=True, help="Path to an HTTP target configuration JSON file.")
+    preflight.add_argument("--incident-start", help="Start of the explicit log and metric sample window.")
+    preflight.add_argument("--incident-end", help="End of the explicit log and metric sample window.")
+    preflight.add_argument("--trace-id", help="A known Trace ID for one exact Jaeger read.")
+    preflight.add_argument("--plan", action="store_true", help="Show the checks and scope without reading sources.")
+    preflight.add_argument("--format", choices=("json", "markdown"), default="json")
     export_command = commands.add_parser("export-reports", help="Write selected saved reports to a local ZIP.")
     export_command.add_argument("--output", required=True, type=Path, help="Path for a new report ZIP.")
     export_command.add_argument("task_ids", nargs="+", help="Task IDs to include.")
@@ -1218,6 +1227,20 @@ def main() -> None:
     if args.command is None:
         state = run_startup()
         print(f"OpsPilot is {state['status']}.")
+        return
+
+    if args.command == "check-target":
+        try:
+            report = check_target(load_target_config(args.config), args.incident_start, args.incident_end,
+                                  args.trace_id, preview=args.plan)
+        except ValueError as error:
+            preflight.error(str(error))
+        if args.format == "markdown":
+            sys.stdout.buffer.write(render_target_preflight_markdown(report).encode("utf-8", "backslashreplace"))
+        else:
+            print(json.dumps(report, indent=2))
+        if any(item["status"] in ("partial", "unavailable") for item in report["checks"]):
+            parser.exit(1)
         return
 
     if args.command == "evaluate-routing":

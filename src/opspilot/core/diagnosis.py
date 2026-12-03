@@ -117,6 +117,12 @@ class TraceLogRecord(_TraceLogRecordFields, total=False):
     error_code: str
 
 
+class LogFieldCount(TypedDict):
+    valid: int
+    missing: int
+    invalid: int
+
+
 class ServiceLogRead(ServiceLogReadFields, total=False):
     error_count: int
     anomaly_status_codes: list[int]
@@ -140,6 +146,7 @@ class ServiceLogRead(ServiceLogReadFields, total=False):
     gateway_log_events: list[GatewayLogEvent]
     trace_log_records: list[TraceLogRecord]
     json_fields: dict[str, list[str]]
+    json_field_counts: dict[str, LogFieldCount]
 
 
 class ServiceLogEvidence(ServiceLogRead):

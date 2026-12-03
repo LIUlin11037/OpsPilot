@@ -12,7 +12,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from opspilot.connectors.http_deadline import connect_before_deadline, interrupt_at_deadline, is_loopback, remaining_time
 from opspilot.core.diagnosis import (
-    SERVICE_LOG_ERROR_LEVELS, TRACE_LOG_ERROR_CODE_PATTERN, TRACE_LOG_LEVELS, ServiceLogRead, TraceLogRecord,
+    SERVICE_LOG_ERROR_LEVELS, TRACE_LOG_ERROR_CODE_PATTERN, TRACE_LOG_LEVELS, LogFieldCount, ServiceLogRead, TraceLogRecord,
 )
 from opspilot.core.gateway_evidence import GatewayLogEvent, GatewaySignals
 from opspilot.core.incident_window import IncidentWindow
@@ -123,6 +123,33 @@ def _http_status(raw_status: object) -> int | None:
     return raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
 
 
+def _field_value_is_valid(field: str, value: object) -> bool:
+    if field == "status_code":
+        return _http_status(value) is not None
+    if not isinstance(value, str):
+        return False
+    if field == "level":
+        return value.strip().upper() in TRACE_LOG_LEVELS
+    if field == "error_code":
+        return _ERROR_CODE.fullmatch(value) is not None
+    try:
+        normalize_trace_id(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _field_counts(entries: list[tuple[int, int, dict]], fields: dict[str, list[str]], limit: int) -> dict[str, LogFieldCount]:
+    samples = sorted(entries, key=lambda row: (-row[0], row[1]))[:limit]
+    counts: dict[str, LogFieldCount] = {}
+    for field in fields:
+        values = [_body_field(entry, field, fields) for _, _, entry in samples]
+        missing = sum(value is None for value in values)
+        valid = sum(_field_value_is_valid(field, value) for value in values)
+        counts[field] = {"valid": valid, "missing": missing, "invalid": len(values) - valid - missing}
+    return counts
+
+
 def _gateway_event(
     entry: dict, signals: GatewaySignals, stamp: int, ordinal: int, level: str, trace_id: object,
 ) -> GatewayLogEvent | None:
@@ -195,6 +222,7 @@ def _stream_rows(streams: list, label: str, service: str) -> Iterator[tuple[str,
 def _parse_rows(
     result: ServiceLogRead, body: bytearray, config: LokiConfig, service: str, start: int, end: int,
     include_trace_candidates: bool, include_gateway_events: bool, trace_id: str | None,
+    *, inspect_json_fields: bool = False,
 ) -> None:
     payload = json.loads(body)
     if not isinstance(payload, dict) or payload.get("status") != "success":
@@ -209,6 +237,7 @@ def _parse_rows(
     mapped_level = "level" in source_fields
     fields = source_fields if trace_id is None else {}
     rows: list[_LogRow] = []
+    sampled_entries: list[tuple[int, int, dict]] = []
     invalid = out_of_scope = ordinal = malformed = 0
     for scope, value in _stream_rows(data["result"], config.service_label, service):
         if scope == "malformed_stream":
@@ -231,6 +260,8 @@ def _parse_rows(
                 out_of_scope += 1
                 continue
             entry = json.loads(value[1])
+            if inspect_json_fields and fields and isinstance(entry, dict):
+                sampled_entries.append((stamp, ordinal, entry))
             level = _body_field(entry, "level", fields)
             if not isinstance(level, str) or not level.strip():
                 raise ValueError
@@ -269,6 +300,8 @@ def _parse_rows(
     )
     if malformed:
         result["malformed_streams"] = malformed
+    if inspect_json_fields and fields:
+        result["json_field_counts"] = _field_counts(sampled_entries, fields, config.max_entries)
     if status_codes:
         result["status_match_count"] = sum(row.anomalous_status is not None for row in retained)
     if include_trace_candidates:
@@ -361,7 +394,7 @@ class LokiConnector:
 
     def inspect_window(
         self, window: IncidentWindow, service: str, *, include_trace_candidates: bool = False,
-        include_gateway_events: bool = False, trace_id: str | None = None,
+        include_gateway_events: bool = False, trace_id: str | None = None, inspect_json_fields: bool = False,
     ) -> ServiceLogRead:
         if trace_id is None:
             selector = self.config.selector(service)
@@ -394,7 +427,8 @@ class LokiConnector:
         result = self.unavailable(window, service, "invalid_response", include_status_rule=include_status_rule)
         result["http_status"] = status
         try:
-            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates, include_gateway_events, trace_id)
+            _parse_rows(result, body, self.config, service, start, end, include_trace_candidates, include_gateway_events,
+                        trace_id, inspect_json_fields=inspect_json_fields)
         except (ValueError, RecursionError):
             return result
         del result["reason"]
