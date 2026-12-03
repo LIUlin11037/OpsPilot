@@ -13,6 +13,23 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples/hirehub-notification-s
 MESSAGE_ID = "sample-delivery-event-1001"
 
 
+@pytest.mark.parametrize(("delivery", "keep_queue", "expected"), [
+    ({"outcome": "timeout"}, False, "timeout"),
+    ({"outcome": "missing"}, False, "missing"),
+    ({"outcome": "timeout"}, True, "observed"),
+    ({"outcome": "observed", "rows": []}, False, "observed"),
+])
+def test_snapshot_and_live_tool_outcomes_follow_observed_checks(delivery, keep_queue, expected):
+    data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    data["delivery"] = delivery
+    if not keep_queue:
+        del data["queue"]
+    for source in (None, "file:///snapshot.json"):
+        trace = HireHubSnapshotAdapter.inspect_data(data, 1001, file_source=source)
+        assert trace["checks"][0]["outcome"] == delivery["outcome"]
+        assert trace["outcome"] == expected
+
+
 def test_snapshot_ignores_invalid_durations_but_keeps_zero() -> None:
     data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
     data["delivery"]["duration_ms"] = -1
