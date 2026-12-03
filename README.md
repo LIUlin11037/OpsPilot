@@ -294,6 +294,8 @@ HAProxy 隔离验收演示了如何用原生终止标记配置相同的诊断流
 
 用 `report ORIGINAL_TASK_ID --include-downstream-logs` 离线查看原历史调查及已保存的关联补查。 [故障证据统一回看](docs/v3.0-unified-incident-review.md)
 
+目标有以非错误级别记录的请求异常时，可在 `loki.anomaly_status_codes` 配置需要关注的 HTTP 状态。历史报告保留原始级别及状态，追踪仍按同一 Trace ID 精确查询。 [Loki 历史调查配置](docs/v2.1-loki-incident-logs.md) · [首次调查 Astronomy Shop](docs/first-astronomy-shop-onboarding.md)
+
 ## 只读查询 Prometheus 指标
 
 HTTP 健康诊断可以从同一服务的 Prometheus 查询补充错误率和 p95 延迟，恢复后可显式复查并按任务 ID 对比。[配置与隔离验收](docs/v1.1-prometheus.md)
