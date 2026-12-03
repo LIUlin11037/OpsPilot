@@ -1,0 +1,8 @@
+services:
+  loki:
+    command:
+      - -config.file=/etc/loki/local-config.yaml
+      - -auth.enabled=true
+      - -reporting.enabled=false
+      - -querier.query-ingesters-within=0
+      - -validation.reject-old-samples=false
