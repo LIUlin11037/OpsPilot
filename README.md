@@ -326,7 +326,7 @@ Traefik 隔离示例提供完整的首次配置、故障对照和历史复查步
 
 ## 只读查询 RabbitMQ 队列
 
-在已启用 Management API 的 RabbitMQ 环境中，将查询凭据提供给进程的 `OPSPILOT_RABBITMQ_USER` 和 `OPSPILOT_RABBITMQ_PASSWORD` 环境变量。以下命令使用本机地址和默认虚拟主机。
+在已启用 Management API 的 RabbitMQ 环境中，将查询凭据提供给进程的 `OPSPILOT_RABBITMQ_USER` 和 `OPSPILOT_RABBITMQ_PASSWORD` 环境变量。远端管理地址须使用 HTTPS。只有回环地址支持使用 HTTP 发送凭据；其他明文地址会在连接前返回 `insecure_auth_endpoint`。以下命令使用本机地址和默认虚拟主机。
 
 ```powershell
 .\.venv\Scripts\python.exe -m opspilot inspect-queue --management-url http://127.0.0.1:15672 --vhost "/" --queue "orders"

@@ -16,6 +16,17 @@ import pytest
 from opspilot.connectors.rabbitmq import RabbitMQQueueConnector
 
 
+def test_remote_plaintext_credentials_are_rejected_before_connecting(monkeypatch):
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("A remote plaintext connection was opened")
+
+    monkeypatch.setattr("opspilot.connectors.rabbitmq.HTTPConnection", unexpected_connection)
+    connector = RabbitMQQueueConnector("http://broker.example", "orders", "private-reader", "private-password")
+    evidence = connector.inspect_queue()
+    assert (evidence["outcome"], evidence["reason"]) == ("missing", "insecure_auth_endpoint")
+    assert "private-" not in json.dumps(evidence)
+
+
 @contextmanager
 def _management_api(
     body: bytes,

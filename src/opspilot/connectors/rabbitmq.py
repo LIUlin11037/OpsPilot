@@ -10,10 +10,12 @@ from math import isfinite
 from typing import Literal
 from urllib.parse import SplitResult, quote, urlsplit
 
+from opspilot.connectors.http_deadline import is_loopback
 from opspilot.core.diagnosis import QueueEvidence, UnavailableQueueEvidence
 
 FailureReason = Literal[
     "authentication_failed",
+    "insecure_auth_endpoint",
     "access_denied",
     "queue_not_found",
     "http_error",
@@ -97,6 +99,8 @@ class RabbitMQQueueConnector:
                 "unacknowledged_messages": unacknowledged_messages,
             }
 
+        if endpoint.scheme == "http" and not is_loopback(endpoint.hostname):
+            return unavailable("insecure_auth_endpoint")
         credentials = b64encode(f"{self.username}:{self.password}".encode()).decode("ascii")
         connection_type = HTTPSConnection if endpoint.scheme == "https" else HTTPConnection
         connection = connection_type(endpoint.hostname, endpoint.port, timeout=self.timeout_seconds)
