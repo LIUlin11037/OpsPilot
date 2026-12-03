@@ -11,6 +11,7 @@ import pytest
 from opspilot.adapters.hirehub_snapshot import HireHubSnapshotAdapter
 from opspilot.connectors.rabbitmq import RabbitMQUnavailableEvidence
 from opspilot.core.diagnosis import DiagnosisReport, HealthEvidence, QueueEvidence, ServiceLogEvidence
+from opspilot.core.investigation import unavailable_read
 from opspilot.core.target_trace import run_target_trace
 from opspilot.report_comparison import compare_health_reports, compare_queue_reports, compare_trace_reports
 from opspilot.report_markdown import render_health_comparison_markdown, render_queue_comparison_markdown
@@ -517,6 +518,34 @@ def saved_health_pair() -> Iterator[tuple[Path, StoredReport, StoredReport]]:
     with TemporaryDirectory(prefix="opspilot-health-comparison-") as directory:
         database = Path(directory) / "reports.sqlite3"
         yield database, save_report(database, before), save_report(database, after)
+
+
+def test_interrupted_service_read_records_unknown_health() -> None:
+    evidence = unavailable_read("inspect_service_health", SERVICE_URL, "interruption_retry_exhausted")
+    assert evidence["health"] == "unknown"
+
+
+def test_compare_http_reads_legacy_interrupted_service_observation(saved_health_pair) -> None:
+    database, before, healthy = saved_health_pair
+    interrupted = {
+        "tool": "inspect_service_health", "source": SERVICE_URL,
+        "observed_at": "2026-11-20T06:00:00+00:00", "outcome": "missing",
+        "reason": "interruption_retry_exhausted",
+    }
+    before = save_report(database, {**before, "evidence": [interrupted]})
+    after = save_report(database, healthy)
+    for command in (
+        ("compare-http", before["task_id"], after["task_id"]),
+        ("compare-http-latest", "--service-url", SERVICE_URL),
+    ):
+        result = _compare(database, *command)
+        assert result.returncode == 0, result.stderr
+        change, = json.loads(result.stdout)["changes"]
+        assert change["before"] == {
+            "health": "unknown", "outcome": "missing", "http_status": None,
+            "reason": "interruption_retry_exhausted",
+        }
+        assert change["after"]["health"] == "healthy"
 
 
 def test_compare_http_preserves_legacy_absence_of_a_dependency_observation(saved_health_pair) -> None:

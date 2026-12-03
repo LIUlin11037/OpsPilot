@@ -363,7 +363,7 @@ def _endpoint_observations(
         occurrence = counts.get(key, 0) + 1
         counts[key] = occurrence
         observation: EndpointObservation = {
-            "health": item["health"],
+            "health": item.get("health", "unknown"),
             "outcome": item["outcome"],
             "http_status": item.get("http_status"),
             "reason": item.get("reason"),

@@ -31,8 +31,12 @@ class InvestigationTool:
     read: Callable[[float], Evidence]
 
 
-class _FailedRead(UnavailableEvidence):
+class _FailedReadFields(UnavailableEvidence):
     reason: str
+
+
+class _FailedRead(_FailedReadFields, total=False):
+    health: Literal["unknown"]
 
 
 class InvestigationCheckpoint(TypedDict):
@@ -75,10 +79,13 @@ class _State(InvestigationCheckpoint, total=False):
 
 
 def unavailable_read(tool: ToolName, source: str, reason: str, *, timed_out: bool = False) -> _FailedRead:
-    return {
+    evidence: _FailedRead = {
         "tool": tool, "source": source, "observed_at": datetime.now(timezone.utc).isoformat(),
         "outcome": "timeout" if timed_out else "missing", "reason": reason,
     }
+    if tool in ("inspect_service_health", "inspect_dependency_health", "inspect_consumer_endpoint"):
+        evidence["health"] = "unknown"
+    return evidence
 
 
 def _next_read(state: _State, tools: dict[ToolName, InvestigationTool]) -> InvestigationDecision | None:
