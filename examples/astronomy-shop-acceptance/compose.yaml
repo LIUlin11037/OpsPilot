@@ -1,0 +1,76 @@
+name: opspilot-astronomy
+
+networks:
+  default:
+    name: ${COMPOSE_PROJECT_NAME}-network
+
+services:
+  frontend:
+    container_name: !reset null
+    ports: !reset []
+    depends_on: !override
+      checkout:
+        condition: service_healthy
+    environment:
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+      OTEL_SEMCONV_STABILITY_OPT_IN: http
+  checkout:
+    container_name: !reset null
+    ports: !reset []
+  cart:
+    container_name: !reset null
+    ports: !reset []
+  currency:
+    container_name: !reset null
+    ports: !reset []
+  email:
+    container_name: !reset null
+    ports: !reset []
+  payment:
+    container_name: !reset null
+    ports: !reset []
+  product-catalog:
+    container_name: !reset null
+    ports: !reset []
+  shipping:
+    container_name: !reset null
+    ports: !reset []
+  quote:
+    container_name: !reset null
+    ports: !reset []
+  valkey-cart:
+    container_name: !reset null
+    ports: !reset []
+  astronomy-db:
+    container_name: !reset null
+    ports: !reset []
+  flagd:
+    container_name: !reset null
+    ports: !reset []
+    volumes: !override
+      - ${OPSPILOT_ASTRONOMY_STATE}/flags:/etc/flagd:ro
+  otel-collector: !override
+    image: ${COLLECTOR_CONTRIB_IMAGE}
+    command: [--config=/etc/opspilot-collector.yaml]
+    volumes:
+      - ${OPSPILOT_ASTRONOMY_EXAMPLE}/collector.yaml:/etc/opspilot-collector.yaml:ro
+      - ${OPSPILOT_ASTRONOMY_STATE}/telemetry:/telemetry
+  loki:
+    image: grafana/loki:3.6.7
+    command: [-config.file=/etc/loki/local-config.yaml, -reporting.enabled=false]
+    ports: ["127.0.0.1::3100"]
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    volumes:
+      - ${OPSPILOT_ASTRONOMY_EXAMPLE}/prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+  read-gateway:
+    image: caddy:2.11.9-alpine
+    ports: ["127.0.0.1::8080"]
+    volumes:
+      - ${OPSPILOT_ASTRONOMY_EXAMPLE}/Caddyfile:/etc/caddy/Caddyfile:ro
+  workload-gateway:
+    image: caddy:2.11.9-alpine
+    command: [caddy, reverse-proxy, --from, http://:8080, --to, frontend:8080]
+    ports: ["127.0.0.1::8080"]

@@ -1,0 +1,44 @@
+{
+    auto_https off
+    admin off
+}
+
+:8080 {
+    @health {
+        method GET
+        path /health
+    }
+    handle @health {
+        rewrite * /api/products?currencyCode=USD
+        reverse_proxy frontend:8080
+    }
+
+    @prometheus {
+        method GET
+        path /prometheus/api/v1/query_range
+    }
+    handle @prometheus {
+        uri strip_prefix /prometheus
+        reverse_proxy prometheus:9090
+    }
+
+    @loki {
+        method GET
+        path /logs/loki/api/v1/query_range
+    }
+    handle @loki {
+        uri strip_prefix /logs
+        reverse_proxy loki:3100
+    }
+
+    @jaeger {
+        method GET
+        path /traces/api/v3/traces/*
+    }
+    handle @jaeger {
+        uri strip_prefix /traces
+        reverse_proxy jaeger:16686
+    }
+
+    respond 404
+}

@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: frontend
+    static_configs:
+      - targets: [otel-collector:9464]
+    metric_relabel_configs:
+      - source_labels: [__name__, service_name, http_request_method, http_response_status_code]
+        regex: 'http_server_request_duration_seconds_count;frontend;POST;[1-5][0-9][0-9]'
+        action: keep
+      - source_labels: [http_response_status_code]
+        target_label: status
